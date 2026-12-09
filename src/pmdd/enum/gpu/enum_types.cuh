@@ -12,6 +12,7 @@
 #include <thrust/device_vector.h>
 
 #include "../../util/util.hpp"
+#include "cuda_error.cuh"
 
 struct EnumerationStats;
 struct MDD;
@@ -73,29 +74,6 @@ struct PackedBDDLayer {
 // Common utility functions for CUDA
 // ----------------------------------------------------------
 
-inline bool set_reason(std::string *reason, const std::string &message) {
-    if (reason != NULL) {
-        *reason = message;
-    }
-    return false;
-}
-
-inline bool cuda_ok(cudaError_t err, const char *where, std::string *reason) {
-    if (err == cudaSuccess) {
-        return true;
-    }
-    std::string msg = where;
-    msg += ": ";
-    msg += cudaGetErrorString(err);
-    return set_reason(reason, msg);
-}
-
-inline bool sync_kernel(const char *where, std::string *reason) {
-    if (!cuda_ok(cudaGetLastError(), where, reason))
-        return false;
-    return cuda_ok(cudaDeviceSynchronize(), where, reason);
-}
-
 inline bool capture_gpu_memory_used(std::string *reason, long long *used_bytes_out) {
     if (used_bytes_out == NULL) {
         return set_reason(reason, "capture_gpu_memory_used: output pointer is NULL");
@@ -133,63 +111,7 @@ inline bool sample_gpu_memory_peak(std::string *reason, const long long baseline
     return true;
 }
 
-class ScopedCudaEventTimer {
-  public:
-    ScopedCudaEventTimer(const char *where, std::string *reason)
-        : start_(NULL), stop_(NULL), active_(false), reason_(reason) {
-        if (!cuda_ok(cudaEventCreate(&start_), where, reason_)) {
-            return;
-        }
-        if (!cuda_ok(cudaEventCreate(&stop_), where, reason_)) {
-            return;
-        }
-        if (!cuda_ok(cudaEventRecord(start_), where, reason_)) {
-            return;
-        }
-        active_ = true;
-    }
-
-    bool ok() const { return active_; }
-
-    bool finish_and_add(double *seconds_out, const char *where) {
-        if (!active_) {
-            return false;
-        }
-        if (!cuda_ok(cudaEventRecord(stop_), where, reason_)) {
-            active_ = false;
-            return false;
-        }
-        if (!cuda_ok(cudaEventSynchronize(stop_), where, reason_)) {
-            active_ = false;
-            return false;
-        }
-        float milliseconds = 0.0f;
-        if (!cuda_ok(cudaEventElapsedTime(&milliseconds, start_, stop_), where, reason_)) {
-            active_ = false;
-            return false;
-        }
-        if (seconds_out != NULL) {
-            *seconds_out += static_cast<double>(milliseconds) / 1000.0;
-        }
-        active_ = false;
-        return true;
-    }
-
-    ~ScopedCudaEventTimer() {
-        if (start_ != NULL) {
-            cudaEventDestroy(start_);
-        }
-        if (stop_ != NULL) {
-            cudaEventDestroy(stop_);
-        }
-    }
-
-  private:
-    cudaEvent_t start_;
-    cudaEvent_t stop_;
-    bool active_;
-    std::string *reason_;
-};
+#include "cuda_timing.cuh"
 
 // ----------------------------------------------------------
 // Core CUDA functions
@@ -208,11 +130,11 @@ bool expand_layer_frontiers(
     long long *total_candidates_out = NULL, long long *total_next_out = NULL,
     double *std_candidates_out = NULL, double *std_survivors_out = NULL,
     long long *gpu_mem_baseline_used_bytes = NULL, long long *gpu_mem_peak_used_bytes = NULL,
-    long long *gpu_mem_peak_reserved_bytes = NULL);
+    long long *gpu_mem_peak_reserved_bytes = NULL, CudaTimingContext *device_timer = NULL);
 
 // MDD layer packing helper
 void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bottom_up,
-                     bool pack_heuristic);
+                     bool pack_heuristic, EnumerationStats *stats = NULL);
 
 // BDD layer packing helper
 void pack_bdd_layers(BDD *bdd, std::vector<PackedBDDLayer> &packed, bool pack_bottom_up,
@@ -228,7 +150,7 @@ bool topdown_expand_mdd_layer(
     long long *total_candidates_out = NULL, long long *total_next_out = NULL,
     double *std_candidates_out = NULL, double *std_survivors_out = NULL,
     long long *gpu_mem_baseline_used_bytes = NULL, long long *gpu_mem_peak_used_bytes = NULL,
-    long long *gpu_mem_peak_reserved_bytes = NULL);
+    long long *gpu_mem_peak_reserved_bytes = NULL, CudaTimingContext *device_timer = NULL);
 
 bool bottomup_expand_mdd_layer(
     const PackedMDDLayer &packed_layer, const thrust::device_vector<int> &d_prev_offsets,
@@ -238,7 +160,7 @@ bool bottomup_expand_mdd_layer(
     long long *total_candidates_out = NULL, long long *total_next_out = NULL,
     double *std_candidates_out = NULL, double *std_survivors_out = NULL,
     long long *gpu_mem_baseline_used_bytes = NULL, long long *gpu_mem_peak_used_bytes = NULL,
-    long long *gpu_mem_peak_reserved_bytes = NULL);
+    long long *gpu_mem_peak_reserved_bytes = NULL, CudaTimingContext *device_timer = NULL);
 
 bool topdown_expand_bdd_layer(
     const PackedBDDLayer &packed_layer, const thrust::device_vector<int> &d_prev_offsets,
@@ -248,7 +170,7 @@ bool topdown_expand_bdd_layer(
     long long *total_candidates_out = NULL, long long *total_next_out = NULL,
     double *std_candidates_out = NULL, double *std_survivors_out = NULL,
     long long *gpu_mem_baseline_used_bytes = NULL, long long *gpu_mem_peak_used_bytes = NULL,
-    long long *gpu_mem_peak_reserved_bytes = NULL);
+    long long *gpu_mem_peak_reserved_bytes = NULL, CudaTimingContext *device_timer = NULL);
 
 bool bottomup_expand_bdd_layer(
     const PackedBDDLayer &packed_layer, const thrust::device_vector<int> &d_prev_offsets,
@@ -258,7 +180,7 @@ bool bottomup_expand_bdd_layer(
     long long *total_candidates_out = NULL, long long *total_next_out = NULL,
     double *std_candidates_out = NULL, double *std_survivors_out = NULL,
     long long *gpu_mem_baseline_used_bytes = NULL, long long *gpu_mem_peak_used_bytes = NULL,
-    long long *gpu_mem_peak_reserved_bytes = NULL);
+    long long *gpu_mem_peak_reserved_bytes = NULL, CudaTimingContext *device_timer = NULL);
 
 // General coupling helper
 ParetoFrontier *couple_cutsets_cuda(int num_nodes, const thrust::device_vector<int> &d_td_offsets,

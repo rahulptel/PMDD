@@ -151,6 +151,15 @@ bool write_frontier_gzip_csv(const ParetoFrontier *frontier, const string &out_p
     return true;
 }
 
+static void write_device_timing(ostream &out, const DeviceTiming &timing) {
+    out << "{\"generation_s\":" << timing.generation_s
+        << ",\"filtering_s\":" << timing.filtering_s
+        << ",\"scan_reduce_s\":" << timing.scan_reduce_s
+        << ",\"compaction_s\":" << timing.compaction_s
+        << ",\"sort_s\":" << timing.sort_s
+        << ",\"copy_s\":" << timing.copy_s << "}";
+}
+
 bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
                        const EnumerationStats *stats, const DDStats &record, string *error) {
     ofstream out(out_path.c_str(), ios::out | ios::app);
@@ -162,15 +171,15 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
     }
 
     out << fixed << setprecision(6);
-    const double cpu_compile_s = stats != NULL ? stats->cpu_compile_s : 0.0;
-    const double cpu_enumeration_s = stats != NULL ? stats->cpu_enumeration_s : 0.0;
-    const double cpu_total_s = stats != NULL ? stats->cpu_total_s : 0.0;
-    const double cpu_state_dominance_s = stats != NULL ? stats->cpu_state_dominance_s : 0.0;
-    const double wall_compile_s = stats != NULL ? stats->wall_compile_s : 0.0;
-    const double wall_enumeration_s = stats != NULL ? stats->wall_enumeration_s : 0.0;
-    const double kernel_expand_td_s = stats != NULL ? stats->kernel_expand_td_s : 0.0;
-    const double kernel_dominance_s = stats != NULL ? stats->kernel_dominance_s : 0.0;
-    const double kernel_total_s = stats != NULL ? stats->kernel_total_s : 0.0;
+    const double cpu_compile_s = stats != NULL ? stats->timing.cpu_compile_s : 0.0;
+    const double cpu_enumeration_s = stats != NULL ? stats->timing.cpu_enumeration_s : 0.0;
+    const double cpu_total_s = stats != NULL ? stats->timing.cpu_total_s : 0.0;
+    const double cpu_state_dominance_s = stats != NULL ? stats->timing.cpu_state_dominance_s : 0.0;
+    const double wall_compile_s = stats != NULL ? stats->timing.wall_compile_s : 0.0;
+    const double wall_enumeration_s = stats != NULL ? stats->timing.wall_enumeration_s : 0.0;
+    const double kernel_expand_td_s = stats != NULL ? stats->timing.kernel_expand_td_s : 0.0;
+    const double kernel_dominance_s = stats != NULL ? stats->timing.kernel_dominance_s : 0.0;
+    const double kernel_total_s = stats != NULL ? stats->timing.kernel_total_s : 0.0;
     const long long cpu_mem_peak_bytes = stats != NULL ? stats->cpu_mem_peak_bytes : 0;
     const long long gpu_mem_peak_used_bytes = stats != NULL ? stats->gpu_mem_peak_used_bytes : 0;
     const long long gpu_mem_peak_reserved_bytes =
@@ -191,7 +200,7 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
         stats != NULL ? stats->std_frontier_survivors_per_layer : kEmptyDoubleVector;
 
     out << "{";
-    out << "\"schema_version\":1,";
+    out << "\"schema_version\":2,";
     out << "\"identity\":{";
     out << "\"input_path\":\"" << json_escape(opts.input_path) << "\",";
     out << "\"problem_type\":" << opts.problem_type << ",";
@@ -209,20 +218,39 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
 
     out << "\"timing\":{";
     out << "\"cpu\":{";
+    out << "\"cpu_read_s\":" << (stats != NULL ? stats->timing.cpu_read_s : 0.0) << ",";
     out << "\"cpu_compile_s\":" << cpu_compile_s << ",";
     out << "\"cpu_enumeration_s\":" << cpu_enumeration_s << ",";
     out << "\"cpu_total_s\":" << cpu_total_s << ",";
     out << "\"cpu_state_dominance_s\":" << cpu_state_dominance_s;
     out << "},";
     out << "\"wall\":{";
+    out << "\"wall_read_s\":" << (stats != NULL ? stats->timing.wall_read_s : 0.0) << ",";
+    out << "\"wall_total_s\":" << (stats != NULL ? stats->timing.wall_total_s : 0.0) << ",";
     out << "\"wall_compile_s\":" << wall_compile_s << ",";
     out << "\"wall_enumeration_s\":" << wall_enumeration_s;
     out << "},";
     out << "\"kernel\":{";
-    out << "\"kernel_expand_td_s\":" << kernel_expand_td_s << ",";
-    out << "\"kernel_dominance_s\":" << kernel_dominance_s << ",";
-    out << "\"kernel_total_s\":" << kernel_total_s;
-    out << "}";
+    if (opts.backend == BACKEND_GPU) {
+        // These historical fields had different coverage in BDD and MDD paths.
+        out << "\"kernel_expand_td_s\":null,\"kernel_dominance_s\":null,\"kernel_total_s\":null";
+    } else {
+        out << "\"kernel_expand_td_s\":" << kernel_expand_td_s << ","
+            << "\"kernel_dominance_s\":" << kernel_dominance_s << ","
+            << "\"kernel_total_s\":" << kernel_total_s;
+    }
+    out << "},\"breakdown_version\":2,\"device_operations\":";
+    if (opts.backend == BACKEND_GPU && stats != NULL) {
+        out << "{\"propagation\":";
+        write_device_timing(out, stats->timing.propagation_device);
+        out << ",\"coupling\":";
+        write_device_timing(out, stats->timing.coupling_device);
+        out << ",\"state_dominance\":";
+        write_device_timing(out, stats->timing.state_dominance_device);
+        out << "}";
+    } else {
+        out << "null";
+    }
     out << "},";
 
     out << "\"memory\":{";
@@ -263,16 +291,29 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
     out << "},";
 
     out << "\"metrics\":{";
-    out << "\"wall_state_dominance_s\":" << (stats != NULL ? stats->wall_state_dominance_s : 0.0)
+    out << "\"wall_gpu_setup_s\":" << (stats != NULL ? stats->timing.wall_gpu_setup_s : 0.0) << ",";
+    out << "\"wall_frontier_init_s\":" << (stats != NULL ? stats->timing.wall_frontier_init_s : 0.0) << ",";
+    out << "\"wall_result_transfer_s\":" << (stats != NULL ? stats->timing.wall_result_transfer_s : 0.0) << ",";
+    out << "\"wall_gpu_other_s\":" << (stats != NULL ? stats->timing.wall_gpu_other_s : 0.0) << ",";
+    out << "\"wall_host_pack_s\":" << (stats != NULL ? stats->timing.wall_host_pack_s : 0.0) << ",";
+    out << "\"wall_initial_upload_s\":" << (stats != NULL ? stats->timing.wall_initial_upload_s : 0.0) << ",";
+    out << "\"wall_join_prepare_s\":" << (stats != NULL ? stats->timing.wall_join_prepare_s : 0.0) << ",";
+    out << "\"wall_join_merge_s\":" << (stats != NULL ? stats->timing.wall_join_merge_s : 0.0) << ",";
+    out << "\"wall_propagation_prepare_s\":" << (stats != NULL ? stats->timing.wall_propagation_prepare_s : 0.0) << ",";
+    out << "\"wall_propagation_td_s\":" << (stats != NULL ? stats->timing.wall_propagation_td_s : 0.0) << ",";
+    out << "\"wall_propagation_bu_s\":" << (stats != NULL ? stats->timing.wall_propagation_bu_s : 0.0) << ",";
+    out << "\"wall_direction_score_s\":" << (stats != NULL ? stats->timing.wall_direction_score_s : 0.0) << ",";
+    out << "\"wall_cpu_other_s\":" << (stats != NULL ? stats->timing.wall_cpu_other_s : 0.0) << ",";
+    out << "\"wall_state_dominance_s\":" << (stats != NULL ? stats->timing.wall_state_dominance_s : 0.0)
         << ",";
-    out << "\"wall_cutset_sort_s\":" << (stats != NULL ? stats->wall_cutset_sort_s : 0.0) << ",";
+    out << "\"wall_cutset_sort_s\":" << (stats != NULL ? stats->timing.wall_cutset_sort_s : 0.0) << ",";
     out << "\"wall_cutset_convolution_s\":"
-        << (stats != NULL ? stats->wall_cutset_convolution_s : 0.0) << ",";
+        << (stats != NULL ? stats->timing.wall_cutset_convolution_s : 0.0) << ",";
     out << "\"wall_cutset_partial_merge_s\":"
-        << (stats != NULL ? stats->wall_cutset_partial_merge_s : 0.0) << ",";
-    out << "\"wall_pack_transfer_s\":" << (stats != NULL ? stats->wall_pack_transfer_s : 0.0)
+        << (stats != NULL ? stats->timing.wall_cutset_partial_merge_s : 0.0) << ",";
+    out << "\"wall_pack_transfer_s\":" << (stats != NULL ? stats->timing.wall_pack_transfer_s : 0.0)
         << ",";
-    out << "\"wall_join_s\":" << (stats != NULL ? stats->wall_join_s : 0.0) << ",";
+    out << "\"wall_join_s\":" << (stats != NULL ? stats->timing.wall_join_s : 0.0) << ",";
     out << "\"cpu_layers_td\":" << (stats != NULL ? stats->cpu_layers_td : 0) << ",";
     out << "\"cpu_layers_bu\":" << (stats != NULL ? stats->cpu_layers_bu : 0) << ",";
     out << "\"cpu_nodes_expanded\":" << (stats != NULL ? stats->cpu_nodes_expanded : 0) << ",";
@@ -302,15 +343,15 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
 void print_and_save_run_summary(const CliOptions &opts, const EnumerationStats *enumeration_stats,
                                 const DDStats &run_summary, const ParetoFrontier *pareto_frontier) {
     if (opts.problem_type == 3) {
-        const double cpu_total_s = enumeration_stats != NULL ? enumeration_stats->cpu_total_s : 0.0;
+        const double cpu_total_s = enumeration_stats != NULL ? enumeration_stats->timing.cpu_total_s : 0.0;
         const double cpu_compile_s =
-            enumeration_stats != NULL ? enumeration_stats->cpu_compile_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.cpu_compile_s : 0.0;
         const double cpu_enumeration_s =
-            enumeration_stats != NULL ? enumeration_stats->cpu_enumeration_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.cpu_enumeration_s : 0.0;
         const double wall_compile_s =
-            enumeration_stats != NULL ? enumeration_stats->wall_compile_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.wall_compile_s : 0.0;
         const double wall_enumeration_s =
-            enumeration_stats != NULL ? enumeration_stats->wall_enumeration_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.wall_enumeration_s : 0.0;
 
         cout << (enumeration_stats != NULL ? enumeration_stats->num_solutions
                                            : pareto_frontier->get_num_sols())
@@ -327,16 +368,16 @@ void print_and_save_run_summary(const CliOptions &opts, const EnumerationStats *
         const int dominance_filtered_total =
             enumeration_stats != NULL ? enumeration_stats->dominance_filtered_total : 0;
         const double cpu_state_dominance_s =
-            enumeration_stats != NULL ? enumeration_stats->cpu_state_dominance_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.cpu_state_dominance_s : 0.0;
         const double cpu_compile_s =
-            enumeration_stats != NULL ? enumeration_stats->cpu_compile_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.cpu_compile_s : 0.0;
         const double cpu_enumeration_s =
-            enumeration_stats != NULL ? enumeration_stats->cpu_enumeration_s : 0.0;
-        const double cpu_total_s = enumeration_stats != NULL ? enumeration_stats->cpu_total_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.cpu_enumeration_s : 0.0;
+        const double cpu_total_s = enumeration_stats != NULL ? enumeration_stats->timing.cpu_total_s : 0.0;
         const double wall_compile_s =
-            enumeration_stats != NULL ? enumeration_stats->wall_compile_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.wall_compile_s : 0.0;
         const double wall_enumeration_s =
-            enumeration_stats != NULL ? enumeration_stats->wall_enumeration_s : 0.0;
+            enumeration_stats != NULL ? enumeration_stats->timing.wall_enumeration_s : 0.0;
 
         cout << (enumeration_stats != NULL ? enumeration_stats->num_solutions
                                            : pareto_frontier->get_num_sols())

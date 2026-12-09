@@ -248,7 +248,9 @@ bool expand_layer_frontiers(
     std::string *reason, long long max_candidate_points_per_batch, long long *total_candidates_out,
     long long *total_next_out, double *std_candidates_out, double *std_survivors_out,
     long long *gpu_mem_baseline_used_bytes, long long *gpu_mem_peak_used_bytes,
-    long long *gpu_mem_peak_reserved_bytes) {
+    long long *gpu_mem_peak_reserved_bytes, CudaTimingContext *device_timer) {
+    CudaTimingContext disabled_timer(NULL, reason);
+    CudaTimingContext &timer = device_timer != NULL ? *device_timer : disabled_timer;
     if (total_candidates_out != NULL) {
         *total_candidates_out = 0;
     }
@@ -273,13 +275,16 @@ bool expand_layer_frontiers(
     thrust::device_vector<int> d_edge_counts(num_edges, 0);
     thrust::device_vector<int> d_edge_offsets(num_edges + 1, 0);
 
+    if (!timer.begin(&DeviceTiming::generation_s)) return false;
     count_edge_candidates_kernel<<<ceil_div(num_edges, kThreadsPerBlock), kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(edge_src.data()), thrust::raw_pointer_cast(d_prev_offsets.data()),
         thrust::raw_pointer_cast(d_edge_counts.data()), num_edges);
-    if (!sync_kernel("edge_counts", reason))
+    if (!timer.end())
         return false;
 
+    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
     thrust::exclusive_scan(d_edge_counts.begin(), d_edge_counts.end(), d_edge_offsets.begin());
+    if (!timer.end()) return false;
     const int last_offset = d_edge_offsets[num_edges - 1];
     const int last_count = d_edge_counts[num_edges - 1];
     const int total_candidates = last_offset + last_count;
@@ -296,13 +301,14 @@ bool expand_layer_frontiers(
     thrust::device_vector<int> d_cand_counts(next_nodes, 0);
     thrust::device_vector<int> d_dst_blocks(next_nodes, 0);
 
+    if (!timer.begin(&DeviceTiming::generation_s)) return false;
     count_destination_candidates_kernel<<<ceil_div(next_nodes, kThreadsPerBlock),
                                           kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(in_edge_offsets.data()),
         thrust::raw_pointer_cast(d_edge_offsets.data()), next_nodes,
         thrust::raw_pointer_cast(d_cand_counts.data()),
         thrust::raw_pointer_cast(d_dst_blocks.data()));
-    if (!sync_kernel("dst_counts", reason))
+    if (!timer.end())
         return false;
     if (std_candidates_out != NULL) {
         *std_candidates_out = population_std_from_device_counts(d_cand_counts);
@@ -317,6 +323,7 @@ bool expand_layer_frontiers(
 
         int dst_begin = 0;
         while (dst_begin < next_nodes) {
+            ScopedWallTimer batch_timer(timer.batch_prepare());
             int dst_end = dst_begin + 1;
             long long batch_candidates =
                 static_cast<long long>(h_edge_offsets[h_in_edge_offsets[dst_end]]) -
@@ -350,8 +357,10 @@ bool expand_layer_frontiers(
             thrust::device_vector<int> d_batch_in_offsets = h_batch_in_offsets;
             thrust::device_vector<int> d_batch_edge_offsets(batch_edges + 1, 0);
 
+            if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
             thrust::exclusive_scan(d_edge_counts.begin() + edge_begin,
                                    d_edge_counts.begin() + edge_end, d_batch_edge_offsets.begin());
+            if (!timer.end()) return false;
             const int batch_last_offset = d_batch_edge_offsets[batch_edges - 1];
             const int batch_last_count = d_edge_counts[edge_end - 1];
             const int batch_total_candidates = batch_last_offset + batch_last_count;
@@ -361,7 +370,9 @@ bool expand_layer_frontiers(
                 continue;
             }
 
+            batch_timer.stop();
             thrust::device_vector<ObjType> d_batch_cand_points(batch_total_candidates * NOBJS, 0);
+            if (!timer.begin(&DeviceTiming::generation_s)) return false;
             materialize_edge_candidates_kernel<<<ceil_div(batch_edges, kThreadsPerBlock),
                                                  kThreadsPerBlock>>>(
                 thrust::raw_pointer_cast(edge_src.data()) + edge_begin,
@@ -371,7 +382,7 @@ bool expand_layer_frontiers(
                 thrust::raw_pointer_cast(d_prev_offsets.data()),
                 thrust::raw_pointer_cast(d_prev_points.data()), batch_edges,
                 thrust::raw_pointer_cast(d_batch_cand_points.data()));
-            if (!sync_kernel("batch_expand_cand", reason))
+            if (!timer.end())
                 return false;
 
             if (gpu_mem_baseline_used_bytes != NULL && gpu_mem_peak_used_bytes != NULL &&
@@ -384,28 +395,36 @@ bool expand_layer_frontiers(
 
             thrust::device_vector<int> d_batch_sizes(batch_nodes, 0);
             thrust::device_vector<int> d_batch_blocks(batch_nodes, 0);
+            if (!timer.begin(&DeviceTiming::generation_s)) return false;
             count_destination_candidates_kernel<<<ceil_div(batch_nodes, kThreadsPerBlock),
                                                   kThreadsPerBlock>>>(
                 thrust::raw_pointer_cast(d_batch_in_offsets.data()),
                 thrust::raw_pointer_cast(d_batch_edge_offsets.data()), batch_nodes,
                 thrust::raw_pointer_cast(d_batch_sizes.data()),
                 thrust::raw_pointer_cast(d_batch_blocks.data()));
-            if (!sync_kernel("batch_dst_counts", reason))
+            if (!timer.end())
                 return false;
 
             thrust::device_vector<int> d_batch_alive(batch_total_candidates, 0);
             thrust::device_vector<int> d_batch_next_sizes(batch_nodes, 0);
+            if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
             const int max_seg_size = thrust::reduce(d_batch_sizes.begin(), d_batch_sizes.end(), 0,
                                                     thrust::maximum<int>());
+            if (!timer.end()) return false;
             if (max_seg_size > 0) {
                 thrust::device_vector<int> d_batch_block_offsets(batch_nodes + 1, 0);
+                if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
                 thrust::exclusive_scan(d_batch_blocks.begin(), d_batch_blocks.end(),
                                        d_batch_block_offsets.begin());
+                if (!timer.end()) return false;
+                if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
                 d_batch_block_offsets[batch_nodes] =
                     thrust::reduce(d_batch_blocks.begin(), d_batch_blocks.end(), 0);
+                if (!timer.end()) return false;
 
                 const int total_blocks = d_batch_block_offsets[batch_nodes];
                 if (total_blocks > 0) {
+                    if (!timer.begin(&DeviceTiming::filtering_s)) return false;
                     mark_local_dominated_kernel<<<total_blocks, kThreadsPerBlock>>>(
                         thrust::raw_pointer_cast(d_batch_cand_points.data()),
                         thrust::raw_pointer_cast(d_batch_in_offsets.data()),
@@ -413,36 +432,45 @@ bool expand_layer_frontiers(
                         thrust::raw_pointer_cast(d_batch_block_offsets.data()), batch_nodes,
                         thrust::raw_pointer_cast(d_batch_alive.data()),
                         thrust::raw_pointer_cast(d_batch_next_sizes.data()));
-                    if (!sync_kernel("batch_dom", reason))
+                    if (!timer.end())
                         return false;
                 }
             }
 
             thrust::device_vector<int> d_batch_alive_prefix(batch_total_candidates, 0);
+            if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
             thrust::exclusive_scan(d_batch_alive.begin(), d_batch_alive.end(),
                                    d_batch_alive_prefix.begin());
+            if (!timer.end()) return false;
+            if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
             const int batch_total_next =
                 thrust::reduce(d_batch_alive.begin(), d_batch_alive.end(), 0);
+            if (!timer.end()) return false;
 
             thrust::device_vector<ObjType> d_batch_next_points(batch_total_next * NOBJS, 0);
             if (batch_total_next > 0) {
+                if (!timer.begin(&DeviceTiming::compaction_s)) return false;
                 compact_alive_points_kernel<<<ceil_div(batch_total_candidates, kThreadsPerBlock),
                                               kThreadsPerBlock>>>(
                     thrust::raw_pointer_cast(d_batch_alive.data()),
                     thrust::raw_pointer_cast(d_batch_alive_prefix.data()),
                     thrust::raw_pointer_cast(d_batch_cand_points.data()),
                     thrust::raw_pointer_cast(d_batch_next_points.data()), batch_total_candidates);
-                if (!sync_kernel("batch_scatter", reason))
+                if (!timer.end())
                     return false;
 
                 const size_t old_size = d_next_points.size();
                 d_next_points.resize(old_size + d_batch_next_points.size());
+                if (!timer.begin(&DeviceTiming::copy_s)) return false;
                 thrust::copy(d_batch_next_points.begin(), d_batch_next_points.end(),
                              d_next_points.begin() + old_size);
+                if (!timer.end()) return false;
             }
 
+            if (!timer.begin(&DeviceTiming::copy_s)) return false;
             thrust::copy(d_batch_next_sizes.begin(), d_batch_next_sizes.end(),
                          d_next_sizes.begin() + dst_begin);
+            if (!timer.end()) return false;
 
             dst_begin = dst_end;
         }
@@ -455,13 +483,16 @@ bool expand_layer_frontiers(
             *std_survivors_out = population_std_from_device_counts(d_next_sizes);
         }
 
+        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
         thrust::exclusive_scan(d_next_sizes.begin(), d_next_sizes.end(), d_next_offsets.begin());
+        if (!timer.end()) return false;
         d_next_offsets[next_nodes] = total_next;
         return true;
     }
 
     // Expand candidate points
     thrust::device_vector<ObjType> d_cand_points(total_candidates * NOBJS, 0);
+    if (!timer.begin(&DeviceTiming::generation_s)) return false;
     materialize_edge_candidates_kernel<<<ceil_div(num_edges, kThreadsPerBlock), kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(edge_src.data()), thrust::raw_pointer_cast(edge_weights.data()),
         thrust::raw_pointer_cast(d_edge_offsets.data()),
@@ -469,7 +500,7 @@ bool expand_layer_frontiers(
         thrust::raw_pointer_cast(d_prev_offsets.data()),
         thrust::raw_pointer_cast(d_prev_points.data()), num_edges,
         thrust::raw_pointer_cast(d_cand_points.data()));
-    if (!sync_kernel("expand_cand", reason))
+    if (!timer.end())
         return false;
     // Primary peak checkpoint: candidate points are fully materialized and not yet compacted by
     // dominance.
@@ -483,15 +514,22 @@ bool expand_layer_frontiers(
 
     thrust::device_vector<int> d_alive(total_candidates, 0);
 
+    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
     const int max_seg_size =
         thrust::reduce(d_cand_counts.begin(), d_cand_counts.end(), 0, thrust::maximum<int>());
+    if (!timer.end()) return false;
     if (max_seg_size > 0) {
         thrust::device_vector<int> d_block_offsets(next_nodes + 1, 0);
+        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
         thrust::exclusive_scan(d_dst_blocks.begin(), d_dst_blocks.end(), d_block_offsets.begin());
+        if (!timer.end()) return false;
+        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
         d_block_offsets[next_nodes] = thrust::reduce(d_dst_blocks.begin(), d_dst_blocks.end(), 0);
+        if (!timer.end()) return false;
 
         const int total_blocks = d_block_offsets[next_nodes];
         if (total_blocks > 0) {
+            if (!timer.begin(&DeviceTiming::filtering_s)) return false;
             mark_local_dominated_kernel<<<total_blocks, kThreadsPerBlock>>>(
                 thrust::raw_pointer_cast(d_cand_points.data()),
                 thrust::raw_pointer_cast(in_edge_offsets.data()),
@@ -499,15 +537,19 @@ bool expand_layer_frontiers(
                 thrust::raw_pointer_cast(d_block_offsets.data()), next_nodes,
                 thrust::raw_pointer_cast(d_alive.data()),
                 thrust::raw_pointer_cast(d_next_sizes.data()));
-            if (!sync_kernel("dom", reason))
+            if (!timer.end())
                 return false;
         }
     }
 
     // Compact surviving points
     thrust::device_vector<int> d_alive_prefix(total_candidates, 0);
+    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
     thrust::exclusive_scan(d_alive.begin(), d_alive.end(), d_alive_prefix.begin());
+    if (!timer.end()) return false;
+    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
     const int total_next = thrust::reduce(d_next_sizes.begin(), d_next_sizes.end(), 0);
+    if (!timer.end()) return false;
     if (total_next_out != NULL) {
         *total_next_out = total_next;
     }
@@ -515,18 +557,21 @@ bool expand_layer_frontiers(
         *std_survivors_out = population_std_from_device_counts(d_next_sizes);
     }
 
+    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
     thrust::exclusive_scan(d_next_sizes.begin(), d_next_sizes.end(), d_next_offsets.begin());
+    if (!timer.end()) return false;
     d_next_offsets[next_nodes] = total_next;
 
     d_next_points.resize(total_next * NOBJS);
     if (total_next > 0) {
+        if (!timer.begin(&DeviceTiming::compaction_s)) return false;
         compact_alive_points_kernel<<<ceil_div(total_candidates, kThreadsPerBlock),
                                       kThreadsPerBlock>>>(
             thrust::raw_pointer_cast(d_alive.data()),
             thrust::raw_pointer_cast(d_alive_prefix.data()),
             thrust::raw_pointer_cast(d_cand_points.data()),
             thrust::raw_pointer_cast(d_next_points.data()), total_candidates);
-        if (!sync_kernel("scatter", reason))
+        if (!timer.end())
             return false;
     }
     return true;
@@ -556,14 +601,14 @@ bool bottomup_expand_mdd_layer(
     std::string *reason, long long max_candidate_points_per_batch, long long *total_candidates_out,
     long long *total_next_out, double *std_candidates_out, double *std_survivors_out,
     long long *gpu_mem_baseline_used_bytes, long long *gpu_mem_peak_used_bytes,
-    long long *gpu_mem_peak_reserved_bytes) {
+    long long *gpu_mem_peak_reserved_bytes, CudaTimingContext *device_timer) {
 
     return expand_layer_frontiers(
         packed_layer.bu_in_edge_offsets, packed_layer.bu_edge_src, packed_layer.bu_edge_weights,
         packed_layer.bu_num_edges, packed_layer.num_nodes, d_prev_offsets, d_prev_points,
         d_next_sizes, d_next_offsets, d_next_points, reason, max_candidate_points_per_batch,
         total_candidates_out, total_next_out, std_candidates_out, std_survivors_out,
-        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes);
+        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes, device_timer);
 }
 
 bool bottomup_expand_bdd_layer(
@@ -573,12 +618,12 @@ bool bottomup_expand_bdd_layer(
     std::string *reason, long long max_candidate_points_per_batch, long long *total_candidates_out,
     long long *total_next_out, double *std_candidates_out, double *std_survivors_out,
     long long *gpu_mem_baseline_used_bytes, long long *gpu_mem_peak_used_bytes,
-    long long *gpu_mem_peak_reserved_bytes) {
+    long long *gpu_mem_peak_reserved_bytes, CudaTimingContext *device_timer) {
 
     return expand_layer_frontiers(
         packed_layer.bu_in_edge_offsets, packed_layer.bu_edge_src, packed_layer.bu_edge_weights,
         packed_layer.bu_num_edges, packed_layer.num_nodes, d_prev_offsets, d_prev_points,
         d_next_sizes, d_next_offsets, d_next_points, reason, max_candidate_points_per_batch,
         total_candidates_out, total_next_out, std_candidates_out, std_survivors_out,
-        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes);
+        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes, device_timer);
 }

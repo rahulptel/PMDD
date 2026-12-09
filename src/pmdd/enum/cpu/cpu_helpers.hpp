@@ -115,34 +115,6 @@ inline double wall_elapsed_s(const WallClock::time_point &start) {
         .count();
 }
 
-inline void reset_cpu_metrics_stats(EnumerationStats *stats) {
-    if (stats == NULL) {
-        return;
-    }
-    stats->wall_state_dominance_s = 0.0;
-    stats->wall_cutset_sort_s = 0.0;
-    stats->wall_cutset_convolution_s = 0.0;
-    stats->wall_cutset_partial_merge_s = 0.0;
-    stats->wall_pack_transfer_s = 0.0;
-    stats->wall_join_s = 0.0;
-    stats->kernel_expand_td_s = 0.0;
-    stats->kernel_dominance_s = 0.0;
-    stats->kernel_total_s = 0.0;
-    stats->gpu_mem_peak_used_bytes = 0;
-    stats->gpu_mem_peak_reserved_bytes = 0;
-    stats->work_candidates_total = 0;
-    stats->work_candidates_peak = 0;
-    stats->work_frontier_survivors_total = 0;
-    stats->work_frontier_peak_points = 0;
-    stats->work_join_products_total = 0;
-    stats->std_candidates_per_layer.clear();
-    stats->std_frontier_survivors_per_layer.clear();
-    stats->cpu_layers_td = 0;
-    stats->cpu_layers_bu = 0;
-    stats->cpu_nodes_expanded = 0;
-    stats->cpu_cutset_size = 0;
-}
-
 inline void update_peak_points(EnumerationStats *stats, const long long value) {
     if (stats == NULL) {
         return;
