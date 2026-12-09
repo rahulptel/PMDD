@@ -248,7 +248,7 @@ bool compact_points_by_alive(thrust::device_vector<ObjType> &points, int &num_po
             thrust::raw_pointer_cast(alive.data()), thrust::raw_pointer_cast(prefix.data()),
             thrust::raw_pointer_cast(points.data()), thrust::raw_pointer_cast(compacted.data()),
             num_points);
-        if (!timer.end())
+        if (!timer.end(true))
             return false;
     }
 
@@ -268,7 +268,7 @@ bool self_prune_points(thrust::device_vector<ObjType> &points, int &num_points,
     mark_globally_dominated_kernel<<<ceil_div(num_points, kThreadsPerBlock), kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(points.data()), num_points,
         thrust::raw_pointer_cast(alive.data()));
-    if (!timer.end())
+    if (!timer.end(true))
         return false;
 
     if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
@@ -299,7 +299,7 @@ bool merge_clean_points_into_frontier(thrust::device_vector<ObjType> &frontier, 
         thrust::raw_pointer_cast(incoming.data()), incoming_size,
         thrust::raw_pointer_cast(frontier.data()), frontier_size,
         thrust::raw_pointer_cast(alive_new.data()));
-    if (!timer.end())
+    if (!timer.end(true))
         return false;
 
     if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
@@ -321,7 +321,7 @@ bool merge_clean_points_into_frontier(thrust::device_vector<ObjType> &frontier, 
         thrust::raw_pointer_cast(frontier.data()), frontier_size,
         thrust::raw_pointer_cast(incoming.data()), incoming_size,
         thrust::raw_pointer_cast(alive_old.data()));
-    if (!timer.end())
+    if (!timer.end(true))
         return false;
 
     if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
@@ -359,7 +359,7 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
                                     EnumerationStats *stats, std::string *reason,
                                     long long gpu_max_prod) {
 
-    CudaTimingContext timer(stats != NULL ? &stats->timing.coupling_device : NULL, reason);
+    CudaTimingContext timer(stats != NULL && stats->profile ? &stats->timing.coupling_device : NULL, reason);
     ScopedWallTimer join_timer(stats != NULL ? &stats->timing.wall_join_s : NULL);
     ScopedWallTimer prepare_timer(stats != NULL ? &stats->timing.wall_join_prepare_s : NULL);
 
@@ -469,7 +469,7 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
             thrust::raw_pointer_cast(d_bbu_off.data()), thrust::raw_pointer_cast(d_btd_sz.data()),
             thrust::raw_pointer_cast(d_bbu_sz.data()), thrust::raw_pointer_cast(d_bprod_off.data()),
             batch_node_count, thrust::raw_pointer_cast(d_batch_points.data()));
-        if (!timer.end())
+        if (!timer.end(true))
             return NULL;
 
         int batch_frontier_size = batch_product_count;
@@ -481,7 +481,7 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
                 thrust::raw_pointer_cast(d_batch_points.data()), batch_frontier_size,
                 thrust::raw_pointer_cast(d_frontier_pts.data()), frontier_size,
                 thrust::raw_pointer_cast(alive_batch.data()));
-            if (!timer.end())
+            if (!timer.end(true))
                 return NULL;
 
             if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;

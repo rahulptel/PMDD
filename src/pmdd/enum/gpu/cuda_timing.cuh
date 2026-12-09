@@ -4,9 +4,9 @@
 #include "../../util/timing.hpp"
 #include "cuda_error.cuh"
 
-// A bounded, reusable event pair. Call end() BEFORE an existing kernel sync:
-// it records the stop event and performs that synchronization itself. Thrust
-// operations timed this way use their default synchronous execution policy.
+// A bounded, reusable event pair, enabled when data is non-null.
+// end(true) replaces an existing kernel sync; end() follows synchronous
+// Thrust calls and adds no synchronization when profiling is disabled.
 class CudaTimingContext {
     DeviceTiming *data_;
     double *batch_prepare_;
@@ -26,9 +26,13 @@ public:
         target_ = &(data_->*field);
         return cuda_ok(cudaEventRecord(start_), "timing/start", reason_);
     }
-    bool end() {
+    bool end(bool kernel = false) {
         if (!cuda_ok(cudaGetLastError(), "timed GPU operation", reason_)) return false;
-        if (data_ == nullptr) return cuda_ok(cudaDeviceSynchronize(), "GPU operation", reason_);
+        // Preserve the pre-instrumentation kernel sync, but do not add a
+        // device-wide wait after synchronous Thrust operations when disabled.
+        if (data_ == nullptr) {
+            return !kernel || cuda_ok(cudaDeviceSynchronize(), "GPU kernel", reason_);
+        }
         if (target_ == nullptr) return set_reason(reason_, "CUDA timing end without begin");
         if (!cuda_ok(cudaEventRecord(stop_), "timing/stop", reason_) ||
             !cuda_ok(cudaEventSynchronize(stop_), "timing/wait", reason_)) return false;

@@ -70,6 +70,8 @@ def main():
                     configurations = ([[], ["--max-cand", "1", "--max-prod", "1"]]
                                       if args.gpu else
                                       [["--cpu-threads", "1"], ["--cpu-threads", "4"]])
+                    if args.gpu:
+                        configurations += [extra + ["--profile"] for extra in configurations]
                     for extra in configurations:
                         backend = "gpu" if args.gpu else "cpu"
                         record, points = run(binary, path, problem, method, dominance,
@@ -83,6 +85,7 @@ def main():
                                           for phase in ("read", "compile", "enumeration")]
                             assert all(value >= 0 for value in components)
                             assert abs(sum(components) - values[f"{clock}_total_s"]) < 3e-6
+                        assert record["identity"]["profile"] == ("--profile" in extra)
                         assert timing["breakdown_version"] == 2
                         phases = PHASES + (GPU_PHASES if args.gpu else ["wall_cpu_other_s"])
                         assert all(metrics[key] >= 0 for key in phases), metrics
@@ -96,8 +99,11 @@ def main():
                             assert abs(metrics["wall_host_pack_s"] +
                                        metrics["wall_initial_upload_s"] -
                                        metrics["wall_pack_transfer_s"]) < 3e-6
-                            for group in timing["device_operations"].values():
-                                assert all(value >= 0 for value in group.values())
+                            if "--profile" in extra:
+                                for group in timing["device_operations"].values():
+                                    assert all(value >= 0 for value in group.values())
+                            else:
+                                assert timing["device_operations"] is None
                         else:
                             assert timing["device_operations"] is None
                             assert metrics["wall_cutset_convolution_s"] + metrics[

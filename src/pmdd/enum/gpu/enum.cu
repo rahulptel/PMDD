@@ -193,7 +193,7 @@ void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bo
 
 ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::string *reason,
                                       long long gpu_batch_size) {
-    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+    CudaTimingContext timer(stats != NULL && stats->profile ? &stats->timing.propagation_device : NULL, reason,
                             stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
     if (mdd == NULL) {
         set_reason(reason, "MDD is NULL");
@@ -324,7 +324,7 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
 
 ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::string *reason,
                                       long long gpu_batch_size, long long gpu_max_prod) {
-    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+    CudaTimingContext timer(stats != NULL && stats->profile ? &stats->timing.propagation_device : NULL, reason,
                             stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
     if (mdd == NULL) {
         set_reason(reason, "MDD is NULL");
@@ -663,7 +663,7 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
                                            const int state_dominance, EnumerationStats *stats,
                                            std::string *reason, long long gpu_batch_size,
                                            long long gpu_max_prod) {
-    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+    CudaTimingContext timer(stats != NULL && stats->profile ? &stats->timing.propagation_device : NULL, reason,
                             stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
     ScopedWallTimer setup_timer(stats != NULL ? &stats->timing.wall_gpu_setup_s : NULL);
     if (!prepare_cuda_device(reason)) {

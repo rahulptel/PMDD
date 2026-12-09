@@ -57,7 +57,7 @@ int main() {
         CudaTimingContext timer(&device, &reason);
         assert(timer.begin(&DeviceTiming::generation_s));
         calls.push_back("launch");
-        assert(timer.end());
+        assert(timer.end(true));
         assert((calls == std::vector<std::string>{"record", "launch", "record", "wait"}));
         assert(std::abs(device.generation_s - 0.002) < 1e-12);
         assert(timer.begin(&DeviceTiming::filtering_s));
@@ -82,7 +82,12 @@ int main() {
     {
         CudaTimingContext disabled(nullptr, &reason);
         assert(disabled.begin(&DeviceTiming::generation_s));
+        calls.clear();
         assert(disabled.end());
+        assert(calls.empty()); // Synchronous Thrust needs no additional wait.
+        assert(disabled.begin(&DeviceTiming::filtering_s));
+        assert(disabled.end(true));
+        assert((calls == std::vector<std::string>{"device_wait"}));
     }
     assert(creates == previous_creates);
 }

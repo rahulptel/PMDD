@@ -206,6 +206,7 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
     out << "\"problem_type\":" << opts.problem_type << ",";
     out << "\"method\":" << opts.method << ",";
     out << "\"state_dominance\":" << opts.state_dominance << ",";
+    out << "\"profile\":" << (opts.profile ? "true" : "false") << ",";
     out << "\"backend\":\"" << backend_to_string(opts.backend) << "\",";
     out << "\"cpu_threads\":" << opts.cpu_threads;
     out << "},";
@@ -240,7 +241,7 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
             << "\"kernel_total_s\":" << kernel_total_s;
     }
     out << "},\"breakdown_version\":2,\"device_operations\":";
-    if (opts.backend == BACKEND_GPU && stats != NULL) {
+    if (opts.backend == BACKEND_GPU && stats != NULL && stats->profile) {
         out << "{\"propagation\":";
         write_device_timing(out, stats->timing.propagation_device);
         out << ",\"coupling\":";

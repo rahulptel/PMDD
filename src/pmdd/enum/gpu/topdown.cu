@@ -425,7 +425,7 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
         thrust::raw_pointer_cast(d_target_nodes.data()),
         thrust::raw_pointer_cast(d_cmp_node_a.data()),
         thrust::raw_pointer_cast(d_cmp_node_b.data()));
-    if (!timer.end()) {
+    if (!timer.end(true)) {
         return false;
     }
 
@@ -447,7 +447,7 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
         thrust::raw_pointer_cast(ctx->next_offsets->data()),
         thrust::raw_pointer_cast(ctx->next_points->data()), num_targets,
         thrust::raw_pointer_cast(d_keep.data()));
-    if (!timer.end()) {
+    if (!timer.end(true)) {
         return false;
     }
 
@@ -457,7 +457,7 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
         thrust::raw_pointer_cast(ctx->next_offsets->data()),
         thrust::raw_pointer_cast(d_keep.data()), next_nodes,
         thrust::raw_pointer_cast(d_filtered_sizes.data()));
-    if (!timer.end()) {
+    if (!timer.end(true)) {
         return false;
     }
 
@@ -483,7 +483,7 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
             thrust::raw_pointer_cast(d_keep.data()), thrust::raw_pointer_cast(d_keep_prefix.data()),
             thrust::raw_pointer_cast(ctx->next_points->data()),
             thrust::raw_pointer_cast(d_filtered_points.data()), old_total);
-        if (!timer.end()) {
+        if (!timer.end(true)) {
             return false;
         }
     }
@@ -531,9 +531,9 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                       const int state_dominance, EnumerationStats *stats,
                                       std::string *reason,
                                       long long max_candidate_points_per_batch) {
-    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+    CudaTimingContext timer(stats != NULL && stats->profile ? &stats->timing.propagation_device : NULL, reason,
                             stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
-    CudaTimingContext state_timer(stats != NULL ? &stats->timing.state_dominance_device : NULL, reason);
+    CudaTimingContext state_timer(stats != NULL && stats->profile ? &stats->timing.state_dominance_device : NULL, reason);
     if (bdd == NULL) {
         set_reason(reason, "BDD pointer is NULL");
         return NULL;
@@ -607,7 +607,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                 thrust::raw_pointer_cast(packed.td_edge_src.data()),
                 thrust::raw_pointer_cast(d_prev_offsets.data()),
                 thrust::raw_pointer_cast(d_edge_counts.data()), num_edges);
-            if (!timer.end()) {
+            if (!timer.end(true)) {
                 return NULL;
             }
 
@@ -630,7 +630,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                     thrust::raw_pointer_cast(d_edge_offsets.data()), next_nodes,
                     thrust::raw_pointer_cast(d_cand_counts.data()),
                     thrust::raw_pointer_cast(d_dst_blocks.data()));
-                if (!timer.end()) {
+                if (!timer.end(true)) {
                     return NULL;
                 }
                 layer_candidates_std = population_std_from_device_counts(d_cand_counts);
@@ -710,7 +710,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                             thrust::raw_pointer_cast(d_prev_offsets.data()),
                             thrust::raw_pointer_cast(d_prev_points.data()), batch_edges,
                             thrust::raw_pointer_cast(d_batch_cand_points.data()));
-                        if (!timer.end()) {
+                        if (!timer.end(true)) {
                             return NULL;
                         }
                         if (stats != NULL &&
@@ -729,7 +729,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                             thrust::raw_pointer_cast(d_batch_edge_offsets.data()), batch_nodes,
                             thrust::raw_pointer_cast(d_batch_sizes.data()),
                             thrust::raw_pointer_cast(d_batch_blocks.data()));
-                        if (!timer.end()) {
+                        if (!timer.end(true)) {
                             return NULL;
                         }
 
@@ -761,7 +761,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                     thrust::raw_pointer_cast(d_batch_block_offsets.data()),
                                     batch_nodes, thrust::raw_pointer_cast(d_batch_alive.data()),
                                     thrust::raw_pointer_cast(d_batch_next_sizes.data()));
-                                if (!timer.end()) {
+                                if (!timer.end(true)) {
                                     return NULL;
                                 }
                             }
@@ -789,7 +789,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                 thrust::raw_pointer_cast(d_batch_cand_points.data()),
                                 thrust::raw_pointer_cast(d_batch_next_points.data()),
                                 batch_total_candidates);
-                            if (!timer.end()) {
+                            if (!timer.end(true)) {
                                 return NULL;
                             }
 
@@ -831,7 +831,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                         thrust::raw_pointer_cast(d_prev_offsets.data()),
                         thrust::raw_pointer_cast(d_prev_points.data()), num_edges,
                         thrust::raw_pointer_cast(d_cand_points.data()));
-                    if (!timer.end()) {
+                    if (!timer.end(true)) {
                         return NULL;
                     }
                     // Primary peak checkpoint: candidate points are fully materialized before
@@ -869,7 +869,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                 thrust::raw_pointer_cast(d_block_offsets.data()), next_nodes,
                                 thrust::raw_pointer_cast(d_alive.data()),
                                 thrust::raw_pointer_cast(d_next_sizes.data()));
-                            if (!timer.end()) {
+                            if (!timer.end(true)) {
                                 return NULL;
                             }
                         }
@@ -899,7 +899,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                             thrust::raw_pointer_cast(d_alive_prefix.data()),
                             thrust::raw_pointer_cast(d_cand_points.data()),
                             thrust::raw_pointer_cast(d_next_points.data()), total_candidates);
-                        if (!timer.end()) {
+                        if (!timer.end(true)) {
                             return NULL;
                         }
                     }

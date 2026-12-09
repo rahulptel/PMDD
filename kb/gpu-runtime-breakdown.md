@@ -85,7 +85,7 @@ Propagation device measurements aggregate top-down and bottom-up work;
 their wall times are separate. Device fields do not include all allocations,
 initialization, transfers, or diagnostic-statistic reductions. They are
 neither a complete device-time total nor extra wall-clock summands.
-For CPU runs, `device_operations` is `null`.
+For CPU runs and GPU runs without `--profile`, `device_operations` is `null`.
 
 The old `timing.kernel.kernel_expand_td_s`, `kernel_dominance_s`, and
 `kernel_total_s` fields had incompatible coverage across GPU paths. They
@@ -93,10 +93,25 @@ are now `null` on GPU runs rather than silently receiving new meanings.
 Consumers must use the versioned device-operation groups instead. CPU
 records retain zero for these legacy fields.
 
-Instrumentation remains active for enumeration calls supplied with stats;
-`--save-stats` controls serialization, not whether timing is enabled.
-Event recording and Thrust timing add overhead. Quantify that overhead on
-the target GPU before using instrumented times as final benchmark numbers.
+Detailed CUDA event instrumentation is off by default. Use `--profile` with
+`--backend gpu` to enable it. Coarse wall-clock phases, counters, and memory
+sampling remain available in both modes. `--save-stats` controls serialization;
+it does not enable detailed profiling. JSON `identity.profile` records the flag.
+CPU runs reject `--profile`, since detailed CPU profiling is not implemented.
+
+Without profiling, explicit kernels retain their existing error checks and
+synchronization, while synchronous Thrust calls gain no extra device-wide wait.
+With profiling, event recording and waits add overhead: compare the same input,
+method, batch caps, and resource settings with/without `--profile`, using repeated
+runs and alternating mode order. Compare `timing.wall.wall_enumeration_s` and
+verify saved frontiers agree. No profiling-overhead result has been measured yet.
+
+For example (use a binary built for the instance's objective count):
+
+```sh
+resources/bin/pmdd/multiobj_nobjs3 data/3/knapsack/KP_p-3_n-10_ins-1.dat 1 3 0 --backend gpu --stats-out normal.jsonl
+resources/bin/pmdd/multiobj_nobjs3 data/3/knapsack/KP_p-3_n-10_ins-1.dat 1 3 0 --backend gpu --profile --stats-out profiled.jsonl
+```
 
 ## Verification
 
@@ -105,6 +120,8 @@ Host-only helper/accounting test (uses a fake CUDA runtime, not a GPU):
 ```sh
 g++ -std=c++11 -Itests/pmdd/fake_cuda tests/pmdd/timing_test.cpp -o /tmp/pmdd-timing-test
 /tmp/pmdd-timing-test
+g++ -std=c++11 -fopenmp tests/pmdd/profile_cli_test.cpp src/pmdd/util/cli_parser.cpp -o /tmp/pmdd-profile-cli-test
+/tmp/pmdd-profile-cli-test
 ```
 
 Exact-frontier and JSON/accounting regression checks, with a 3-objective
@@ -115,7 +132,7 @@ python3 tests/pmdd/check_runtime_timings.py /path/to/multiobj_nobjs3 --reference
 ```
 
 On a CUDA machine, use a CUDA-enabled binary and add `--gpu`. This exercises
-normal and forced-small-batch top-down/coupled execution for knapsack,
+profiling on/off and forced-small-batch top-down/coupled execution for knapsack,
 set packing, and TSP, comparing GPU frontiers with CPU reference runs.
 
 Instance reading is recorded separately from DD compilation in JSON schema 2.
