@@ -16,7 +16,7 @@ using namespace std;
 CliOptions::CliOptions()
     : problem_type(0), method(0), state_dominance(0), backend(BACKEND_CPU), cpu_threads(1),
       gpu_batch_size(DEFAULT_GPU_BATCH_SIZE), gpu_max_prod(DEFAULT_GPU_MAX_PROD),
-      save_frontier(false), save_stats(false) {}
+      profile(false), save_frontier(false), save_stats(false) {}
 
 static string derive_default_frontier_path(const string &input_path) {
     string base = input_path;
@@ -167,6 +167,7 @@ void print_usage() {
     cout << "\n";
     cout << "\t\t--save-frontier: save Pareto frontier to <input_stem>.frontier.csv.gz\n";
     cout << "\t\t--frontier-out <path>: save Pareto frontier to explicit gzip CSV path\n";
+    cout << "\t\t--profile: collect detailed CUDA event timings (GPU only; default off)\n";
     cout << "\t\t--save-stats: save one JSONL record with run statistics\n";
     cout << "\t\t--stats-out <path>: save JSONL statistics to explicit path\n";
     cout
@@ -216,6 +217,10 @@ bool parse_cli_args(int argc, char *argv[], CliOptions *out, string *error) {
 
     for (int i = 5; i < argc; ++i) {
         string token(argv[i]);
+        if (token == "--profile") {
+            opts.profile = true;
+            continue;
+        }
         if (token == "--backend") {
             if (backend_from_shorthand) {
                 if (error != NULL) {
@@ -480,6 +485,11 @@ bool parse_cli_args(int argc, char *argv[], CliOptions *out, string *error) {
             *error =
                 "Error - GPU backend is unsupported for method " + to_string(opts.method) + ".";
         }
+        return false;
+    }
+
+    if (opts.profile && opts.backend != BACKEND_GPU) {
+        if (error != NULL) *error = "Error - --profile requires the GPU backend.";
         return false;
     }
 

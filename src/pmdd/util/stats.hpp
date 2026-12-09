@@ -17,6 +17,8 @@
 //
 struct EnumerationStats {
     EnumerationTiming timing;
+    // Run configuration; preserved when enumeration metrics are reset.
+    bool profile = false;
     // Solutions filtered by pareto dominance
     int dominance_filtered_total;
     // Layer where coupling happened

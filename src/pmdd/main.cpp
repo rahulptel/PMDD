@@ -227,6 +227,7 @@ int main(int argc, char *argv[]) {
 
         // Solver-owned stats populated during frontier enumeration.
         EnumerationStats *enumeration_stats = new EnumerationStats;
+        enumeration_stats->profile = options.profile;
         ParetoFrontier *pareto_frontier = NULL;
 
         if (method == 1) { // Top-down
@@ -345,6 +346,7 @@ int main(int argc, char *argv[]) {
     // Initialize enumeration stats
     // Solver-owned stats populated during frontier enumeration.
     EnumerationStats *enumeration_stats = new EnumerationStats;
+    enumeration_stats->profile = options.profile;
 
     // Compute pareto frontier based on methodology
     // cout << "\n\nComputing pareto frontier..." << endl;

@@ -279,7 +279,7 @@ bool expand_layer_frontiers(
     count_edge_candidates_kernel<<<ceil_div(num_edges, kThreadsPerBlock), kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(edge_src.data()), thrust::raw_pointer_cast(d_prev_offsets.data()),
         thrust::raw_pointer_cast(d_edge_counts.data()), num_edges);
-    if (!timer.end())
+    if (!timer.end(true))
         return false;
 
     if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
@@ -308,7 +308,7 @@ bool expand_layer_frontiers(
         thrust::raw_pointer_cast(d_edge_offsets.data()), next_nodes,
         thrust::raw_pointer_cast(d_cand_counts.data()),
         thrust::raw_pointer_cast(d_dst_blocks.data()));
-    if (!timer.end())
+    if (!timer.end(true))
         return false;
     if (std_candidates_out != NULL) {
         *std_candidates_out = population_std_from_device_counts(d_cand_counts);
@@ -382,7 +382,7 @@ bool expand_layer_frontiers(
                 thrust::raw_pointer_cast(d_prev_offsets.data()),
                 thrust::raw_pointer_cast(d_prev_points.data()), batch_edges,
                 thrust::raw_pointer_cast(d_batch_cand_points.data()));
-            if (!timer.end())
+            if (!timer.end(true))
                 return false;
 
             if (gpu_mem_baseline_used_bytes != NULL && gpu_mem_peak_used_bytes != NULL &&
@@ -402,7 +402,7 @@ bool expand_layer_frontiers(
                 thrust::raw_pointer_cast(d_batch_edge_offsets.data()), batch_nodes,
                 thrust::raw_pointer_cast(d_batch_sizes.data()),
                 thrust::raw_pointer_cast(d_batch_blocks.data()));
-            if (!timer.end())
+            if (!timer.end(true))
                 return false;
 
             thrust::device_vector<int> d_batch_alive(batch_total_candidates, 0);
@@ -432,7 +432,7 @@ bool expand_layer_frontiers(
                         thrust::raw_pointer_cast(d_batch_block_offsets.data()), batch_nodes,
                         thrust::raw_pointer_cast(d_batch_alive.data()),
                         thrust::raw_pointer_cast(d_batch_next_sizes.data()));
-                    if (!timer.end())
+                    if (!timer.end(true))
                         return false;
                 }
             }
@@ -456,7 +456,7 @@ bool expand_layer_frontiers(
                     thrust::raw_pointer_cast(d_batch_alive_prefix.data()),
                     thrust::raw_pointer_cast(d_batch_cand_points.data()),
                     thrust::raw_pointer_cast(d_batch_next_points.data()), batch_total_candidates);
-                if (!timer.end())
+                if (!timer.end(true))
                     return false;
 
                 const size_t old_size = d_next_points.size();
@@ -500,7 +500,7 @@ bool expand_layer_frontiers(
         thrust::raw_pointer_cast(d_prev_offsets.data()),
         thrust::raw_pointer_cast(d_prev_points.data()), num_edges,
         thrust::raw_pointer_cast(d_cand_points.data()));
-    if (!timer.end())
+    if (!timer.end(true))
         return false;
     // Primary peak checkpoint: candidate points are fully materialized and not yet compacted by
     // dominance.
@@ -537,7 +537,7 @@ bool expand_layer_frontiers(
                 thrust::raw_pointer_cast(d_block_offsets.data()), next_nodes,
                 thrust::raw_pointer_cast(d_alive.data()),
                 thrust::raw_pointer_cast(d_next_sizes.data()));
-            if (!timer.end())
+            if (!timer.end(true))
                 return false;
         }
     }
@@ -571,7 +571,7 @@ bool expand_layer_frontiers(
             thrust::raw_pointer_cast(d_alive_prefix.data()),
             thrust::raw_pointer_cast(d_cand_points.data()),
             thrust::raw_pointer_cast(d_next_points.data()), total_candidates);
-        if (!timer.end())
+        if (!timer.end(true))
             return false;
     }
     return true;
