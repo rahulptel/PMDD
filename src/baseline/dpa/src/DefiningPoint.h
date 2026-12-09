@@ -5,6 +5,7 @@
 #include <vector>
 #include <algorithm>
 #include <math.h>
+#include "RuntimeTiming.h"
 #include "Efficient.h"
 #include "Box.h"
 
@@ -78,7 +79,9 @@ private:
 
 public:
 	int numObjectives=0;
+	// Successful-run total wall time, including import and preprocessing.
 	double RunTime = 0.0;
+	RuntimeTiming timing;
 	bool isSenseMaximum = false;
 	DefiningPoint(bool verbose);
 	~DefiningPoint(void);

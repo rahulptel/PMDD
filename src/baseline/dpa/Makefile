@@ -67,7 +67,7 @@ main: $(EXECUTABLE)
 $(EXECUTABLE): $(EXSRC)/main.cpp $(EXOBJ)/DefiningPoint.o | $(BIN_DIR)
 	${CCC} ${CCFLAGS} $(EXSRC)/main.cpp $(EXOBJ)/DefiningPoint.o ${CCLNFLAGS} -o $(EXECUTABLE)
 
-$(EXOBJ)/DefiningPoint.o: $(EXSRC)/DefiningPoint.cpp $(EXINC)/DefiningPoint.h $(EXINC)/Box.h $(EXINC)/Efficient.h
+$(EXOBJ)/DefiningPoint.o: $(EXSRC)/DefiningPoint.cpp $(EXINC)/DefiningPoint.h $(EXINC)/Box.h $(EXINC)/Efficient.h $(EXINC)/RuntimeTiming.h
 	mkdir -p $(EXOBJ)
 	$(CCC) -c $(CCFLAGS) $(EXSRC)/DefiningPoint.cpp -o $(EXOBJ)/DefiningPoint.o
 

@@ -77,6 +77,7 @@ void DefiningPoint::DestructBoxesStructure()
 }
 
 void DefiningPoint::ImportProblemSpecification(const char* fileName) {
+	RuntimeStopwatch setupTimer;
 
 	IloModel inputModel(env);
 	IloObjective objective(env);
@@ -85,7 +86,11 @@ void DefiningPoint::ImportProblemSpecification(const char* fileName) {
 	IloSOS2Array sos2(env);
 	IloNumVarArray variables(env);
 
+	setupTimer.AddTo(timing.initialization);
+	RuntimeStopwatch readTimer;
 	cplex.importModel(inputModel, fileName, objective, variables, ranges, sos1, sos2);
+	readTimer.AddTo(timing.read);
+	RuntimeStopwatch modelTimer;
 	isSenseMaximum = objective.getSense() == -1;
 
 	ExtractNumObjectivesAndNumConstraints(inputModel);
@@ -93,6 +98,7 @@ void DefiningPoint::ImportProblemSpecification(const char* fileName) {
 
 	epsmodel = CreateModelObject();
 	cplex.extract(epsmodel);
+	modelTimer.AddTo(timing.initialization);
 
 	if (!verbose)
 		return;
@@ -248,14 +254,18 @@ void DefiningPoint::Compute(bool useEconstraint, bool augmented, int indexEc) {
 
 	if (!useEconstraint) throw std::invalid_argument("implementation currently only for e-constraint scalarization");
 	if (indexEc >= numObjectives) throw std::invalid_argument("indexEc must be <= numObjectives");
+	timing.preprocessing = RuntimeDuration();
+	timing.enumeration = RuntimeDuration();
+	RuntimeStopwatch preprocessingTimer;
 	if (!ComputeGlobalBounds()) throw std::domain_error("Model has no feasible solution");
 
 	InitListOfBoxes();
+	preprocessingTimer.AddTo(timing.preprocessing);
 
-	auto start = std::chrono::steady_clock::now();
+	RuntimeStopwatch enumerationTimer;
 	int numInterations = ComputeNondominatedSet(useEconstraint, augmented, indexEc);
-	auto end = std::chrono::steady_clock::now();
-	RunTime = std::chrono::duration<double>(end - start).count();
+	enumerationTimer.AddTo(timing.enumeration);
+	RunTime = timing.WallTotal();
 
 	LogResults(numInterations);
 }
@@ -603,6 +613,8 @@ void DefiningPoint::ExportNonDominatedPointsToFile(const std::string fileName) {
 	outputFile << std::setw(width) << std::setprecision(precision) << std::fixed;
 	outputFile << setOfNondominatedSolutions.size() << " Solutions found" << std::endl;
 	outputFile << std::setw(width) << std::setprecision(precision) << std::fixed;
+	// Labeled components precede the backward-compatible total-runtime line.
+	timing.Write(outputFile);
 	outputFile << RunTime << " seconds" << std::endl;
 
 	if (verbose) std::cout << "Saved file :" << fileName << endl;
