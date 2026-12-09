@@ -14,9 +14,9 @@
 ParetoFrontier *topdown_cpu_enumerate(BDD *bdd, bool maximization, const int problem_type,
                                       const int state_dominance, EnumerationStats *stats,
                                       int cpu_threads) {
-    stats->cpu_state_dominance_s = 0.0;
+    stats->timing.cpu_state_dominance_s = 0.0;
     stats->dominance_filtered_total = 0;
-    reset_cpu_metrics_stats(stats);
+    if (stats != NULL) stats->reset_enumeration_metrics();
     if (stats != NULL) {
         stats->std_candidates_per_layer.assign(bdd->num_layers, 0.0);
         stats->std_frontier_survivors_per_layer.assign(bdd->num_layers, 0.0);
@@ -38,16 +38,19 @@ ParetoFrontier *topdown_cpu_enumerate(BDD *bdd, bool maximization, const int pro
         const double layer_candidates_std = std_bdd_candidates_topdown_layer(bdd, l, maximization);
         const int layer_size = bdd->layers[l].size();
 
-        expand_layer_topdown_cpu(bdd, l, maximization, mgmr, parallel_mode, threads);
+        {
+            ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
+            expand_layer_topdown_cpu(bdd, l, maximization, mgmr, parallel_mode, threads);
+        }
 
         if (state_dominance > 0) {
             const WallClock::time_point dominance_begin =
                 metrics_enabled ? WallClock::now() : WallClock::time_point();
             init = clock();
             filter_dominance_cpu(bdd, l, problem_type, state_dominance, stats);
-            stats->cpu_state_dominance_s += static_cast<double>(clock() - init) / CLOCKS_PER_SEC;
+            stats->timing.cpu_state_dominance_s += static_cast<double>(clock() - init) / CLOCKS_PER_SEC;
             if (metrics_enabled) {
-                stats->wall_state_dominance_s += wall_elapsed_s(dominance_begin);
+                stats->timing.wall_state_dominance_s += wall_elapsed_s(dominance_begin);
             }
         }
 
@@ -76,9 +79,9 @@ ParetoFrontier *topdown_cpu_enumerate(BDD *bdd, bool maximization, const int pro
 }
 
 ParetoFrontier *topdown_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int cpu_threads) {
-    stats->cpu_state_dominance_s = 0.0;
+    stats->timing.cpu_state_dominance_s = 0.0;
     stats->dominance_filtered_total = 0;
-    reset_cpu_metrics_stats(stats);
+    if (stats != NULL) stats->reset_enumeration_metrics();
     if (stats != NULL) {
         stats->std_candidates_per_layer.assign(mdd->num_layers, 0.0);
         stats->std_frontier_survivors_per_layer.assign(mdd->num_layers, 0.0);
@@ -99,7 +102,10 @@ ParetoFrontier *topdown_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
         const double layer_candidates_std = std_mdd_candidates_topdown_layer(mdd, l);
         const int layer_size = mdd->layers[l].size();
 
-        expand_layer_topdown_mdd_cpu(mdd, l, mgmr, parallel_mode, threads);
+        {
+            ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
+            expand_layer_topdown_mdd_cpu(mdd, l, mgmr, parallel_mode, threads);
+        }
         const long long layer_survivors = count_mdd_survivors_topdown_layer(mdd, l);
         if (stats != NULL) {
             stats->work_candidates_total += layer_candidates;
@@ -125,7 +131,7 @@ ParetoFrontier *bottomup_cpu_enumerate(BDD *bdd, bool maximization, const int pr
                                        int cpu_threads) {
     (void)problem_type;
     (void)state_dominance;
-    reset_cpu_metrics_stats(stats);
+    if (stats != NULL) stats->reset_enumeration_metrics();
     if (stats != NULL) {
         stats->std_candidates_per_layer.assign(bdd->num_layers, 0.0);
         stats->std_frontier_survivors_per_layer.assign(bdd->num_layers, 0.0);
@@ -149,22 +155,25 @@ ParetoFrontier *bottomup_cpu_enumerate(BDD *bdd, bool maximization, const int pr
                 std_bdd_candidates_bottomup_layer(bdd, l, maximization);
 
             const int layer_size = bdd->layers[l].size();
-            CUMODD_OMP_PARALLEL_FOR_DYNAMIC_IF(parallel_mode, threads)
-            for (int i = 0; i < layer_size; ++i) {
-                Node *node = bdd->layers[l][i];
-                node->pareto_frontier_bu = request_frontier(mgmr, parallel_mode);
-                if (node->arcs[1] != NULL) {
-                    node->pareto_frontier_bu->merge(*(node->arcs[1]->pareto_frontier_bu),
-                                                    node->weights[1]);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_bu_s : NULL);
+                CUMODD_OMP_PARALLEL_FOR_DYNAMIC_IF(parallel_mode, threads)
+                for (int i = 0; i < layer_size; ++i) {
+                    Node *node = bdd->layers[l][i];
+                    node->pareto_frontier_bu = request_frontier(mgmr, parallel_mode);
+                    if (node->arcs[1] != NULL) {
+                        node->pareto_frontier_bu->merge(*(node->arcs[1]->pareto_frontier_bu),
+                                                        node->weights[1]);
+                    }
+                    if (node->arcs[0] != NULL) {
+                        node->pareto_frontier_bu->merge(*(node->arcs[0]->pareto_frontier_bu),
+                                                        node->weights[0]);
+                    }
                 }
-                if (node->arcs[0] != NULL) {
-                    node->pareto_frontier_bu->merge(*(node->arcs[0]->pareto_frontier_bu),
-                                                    node->weights[0]);
-                }
-            }
 
-            for (size_t i = 0; i < bdd->layers[l + 1].size(); ++i) {
-                recycle_frontier(mgmr, bdd->layers[l + 1][i]->pareto_frontier_bu, parallel_mode);
+                for (size_t i = 0; i < bdd->layers[l + 1].size(); ++i) {
+                    recycle_frontier(mgmr, bdd->layers[l + 1][i]->pareto_frontier_bu, parallel_mode);
+                }
             }
             const long long layer_survivors = count_bdd_survivors_bottomup_layer(bdd, l);
             if (stats != NULL) {
@@ -189,22 +198,25 @@ ParetoFrontier *bottomup_cpu_enumerate(BDD *bdd, bool maximization, const int pr
                 std_bdd_candidates_bottomup_layer(bdd, l, maximization);
 
             const int layer_size = bdd->layers[l].size();
-            CUMODD_OMP_PARALLEL_FOR_DYNAMIC_IF(parallel_mode, threads)
-            for (int i = 0; i < layer_size; ++i) {
-                Node *node = bdd->layers[l][i];
-                node->pareto_frontier_bu = request_frontier(mgmr, parallel_mode);
-                if (node->arcs[0] != NULL) {
-                    node->pareto_frontier_bu->merge(*(node->arcs[0]->pareto_frontier_bu),
-                                                    node->weights[0]);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_bu_s : NULL);
+                CUMODD_OMP_PARALLEL_FOR_DYNAMIC_IF(parallel_mode, threads)
+                for (int i = 0; i < layer_size; ++i) {
+                    Node *node = bdd->layers[l][i];
+                    node->pareto_frontier_bu = request_frontier(mgmr, parallel_mode);
+                    if (node->arcs[0] != NULL) {
+                        node->pareto_frontier_bu->merge(*(node->arcs[0]->pareto_frontier_bu),
+                                                        node->weights[0]);
+                    }
+                    if (node->arcs[1] != NULL) {
+                        node->pareto_frontier_bu->merge(*(node->arcs[1]->pareto_frontier_bu),
+                                                        node->weights[1]);
+                    }
                 }
-                if (node->arcs[1] != NULL) {
-                    node->pareto_frontier_bu->merge(*(node->arcs[1]->pareto_frontier_bu),
-                                                    node->weights[1]);
-                }
-            }
 
-            for (size_t i = 0; i < bdd->layers[l + 1].size(); ++i) {
-                recycle_frontier(mgmr, bdd->layers[l + 1][i]->pareto_frontier_bu, parallel_mode);
+                for (size_t i = 0; i < bdd->layers[l + 1].size(); ++i) {
+                    recycle_frontier(mgmr, bdd->layers[l + 1][i]->pareto_frontier_bu, parallel_mode);
+                }
             }
             const long long layer_survivors = count_bdd_survivors_bottomup_layer(bdd, l);
             if (stats != NULL) {
@@ -234,7 +246,7 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
     ParetoFrontierManager *mgmr = new ParetoFrontierManager(bdd->get_width());
     const int threads = cumodd_normalized_cpu_threads(cpu_threads);
     const bool parallel_mode = cumodd_use_parallel_cpu(threads);
-    reset_cpu_metrics_stats(stats);
+    if (stats != NULL) stats->reset_enumeration_metrics();
     const bool metrics_enabled = (stats != NULL);
 
     ObjType sol[NOBJS];
@@ -246,7 +258,7 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
     bdd->get_terminal()->pareto_frontier_bu = request_frontier(mgmr, parallel_mode);
     bdd->get_terminal()->pareto_frontier_bu->add(sol);
 
-    stats->cpu_state_dominance_s = 0.0;
+    stats->timing.cpu_state_dominance_s = 0.0;
     stats->dominance_filtered_total = 0;
     clock_t init;
 
@@ -261,26 +273,32 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
             const long long layer_candidates =
                 count_bdd_candidates_topdown_layer(bdd, next_layer, maximization);
             ++layer_topdown;
-            expand_layer_topdown(bdd, layer_topdown, maximization, mgmr, threads);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
+                expand_layer_topdown(bdd, layer_topdown, maximization, mgmr, threads);
+            }
             if (metrics_enabled) {
                 stats->cpu_layers_td += 1;
                 stats->cpu_nodes_expanded += bdd->layers[layer_topdown].size();
             }
-            val_topdown = 0;
-            const int layer_size = bdd->layers[layer_topdown].size();
-            CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_topdown)
-            for (int i = 0; i < layer_size; ++i) {
-                val_topdown += topdown_layer_value(bdd, bdd->layers[layer_topdown][i]);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                val_topdown = 0;
+                const int layer_size = bdd->layers[layer_topdown].size();
+                CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_topdown)
+                for (int i = 0; i < layer_size; ++i) {
+                    val_topdown += topdown_layer_value(bdd, bdd->layers[layer_topdown][i]);
+                }
             }
             if (state_dominance > 0) {
                 const WallClock::time_point dominance_begin =
                     metrics_enabled ? WallClock::now() : WallClock::time_point();
                 init = clock();
                 filter_dominance_cpu(bdd, layer_topdown, problem_type, state_dominance, stats);
-                stats->cpu_state_dominance_s +=
+                stats->timing.cpu_state_dominance_s +=
                     static_cast<double>(clock() - init) / CLOCKS_PER_SEC;
                 if (metrics_enabled) {
-                    stats->wall_state_dominance_s += wall_elapsed_s(dominance_begin);
+                    stats->timing.wall_state_dominance_s += wall_elapsed_s(dominance_begin);
                 }
             }
             const long long layer_survivors = count_bdd_survivors_topdown_layer(bdd, layer_topdown);
@@ -295,16 +313,22 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
             const long long layer_candidates =
                 count_bdd_candidates_bottomup_layer(bdd, next_layer, maximization);
             --layer_bottomup;
-            expand_layer_bottomup(bdd, layer_bottomup, maximization, mgmr, threads);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_bu_s : NULL);
+                expand_layer_bottomup(bdd, layer_bottomup, maximization, mgmr, threads);
+            }
             if (metrics_enabled) {
                 stats->cpu_layers_bu += 1;
                 stats->cpu_nodes_expanded += bdd->layers[layer_bottomup].size();
             }
-            val_bottomup = 0;
-            const int layer_size = bdd->layers[layer_bottomup].size();
-            CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_bottomup)
-            for (int i = 0; i < layer_size; ++i) {
-                val_bottomup += bottomup_layer_value(bdd, bdd->layers[layer_bottomup][i]);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                val_bottomup = 0;
+                const int layer_size = bdd->layers[layer_bottomup].size();
+                CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_bottomup)
+                for (int i = 0; i < layer_size; ++i) {
+                    val_bottomup += bottomup_layer_value(bdd, bdd->layers[layer_bottomup][i]);
+                }
             }
             const long long layer_survivors =
                 count_bdd_survivors_bottomup_layer(bdd, layer_bottomup);
@@ -328,7 +352,7 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
         metrics_enabled ? WallClock::now() : WallClock::time_point();
     std::sort(cutset.begin(), cutset.end(), CompareNode());
     if (metrics_enabled) {
-        stats->wall_cutset_sort_s += wall_elapsed_s(cutset_sort_begin);
+        stats->timing.wall_cutset_sort_s += wall_elapsed_s(cutset_sort_begin);
     }
 
     long int expected_size = 0;
@@ -362,14 +386,14 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
             }
         }
         if (metrics_enabled) {
-            stats->wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
+            stats->timing.wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
         }
         const WallClock::time_point partial_merge_begin =
             metrics_enabled ? WallClock::now() : WallClock::time_point();
         paretoFrontier = parallel_reduce_partial_frontiers(partial, parallel_mode, threads);
         if (metrics_enabled) {
-            stats->wall_cutset_partial_merge_s += wall_elapsed_s(partial_merge_begin);
-            stats->wall_join_s += wall_elapsed_s(join_begin);
+            stats->timing.wall_cutset_partial_merge_s += wall_elapsed_s(partial_merge_begin);
+            stats->timing.wall_join_s += wall_elapsed_s(join_begin);
         }
     } else {
         paretoFrontier = new ParetoFrontier;
@@ -385,8 +409,8 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
             paretoFrontier->convolute(*(node->pareto_frontier), *(node->pareto_frontier_bu));
         }
         if (metrics_enabled) {
-            stats->wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
-            stats->wall_join_s += wall_elapsed_s(join_begin);
+            stats->timing.wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
+            stats->timing.wall_join_s += wall_elapsed_s(join_begin);
         }
     }
     if (stats != NULL) {
@@ -403,7 +427,7 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
     ParetoFrontierManager *mgmr = new ParetoFrontierManager(mdd->get_width());
     const int threads = cumodd_normalized_cpu_threads(cpu_threads);
     const bool parallel_mode = cumodd_use_parallel_cpu(threads);
-    reset_cpu_metrics_stats(stats);
+    if (stats != NULL) stats->reset_enumeration_metrics();
     const bool metrics_enabled = (stats != NULL);
 
     ObjType sol[NOBJS];
@@ -415,7 +439,7 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
     mdd->get_terminal()->pareto_frontier_bu = request_frontier(mgmr, parallel_mode);
     mdd->get_terminal()->pareto_frontier_bu->add(sol);
 
-    stats->cpu_state_dominance_s = 0.0;
+    stats->timing.cpu_state_dominance_s = 0.0;
     stats->dominance_filtered_total = 0;
 
     int layer_topdown = 0;
@@ -428,16 +452,22 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
             const int next_layer = layer_topdown + 1;
             const long long layer_candidates = count_mdd_candidates_topdown_layer(mdd, next_layer);
             ++layer_topdown;
-            expand_layer_topdown_mdd_cpu(mdd, layer_topdown, mgmr, parallel_mode, threads);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
+                expand_layer_topdown_mdd_cpu(mdd, layer_topdown, mgmr, parallel_mode, threads);
+            }
             if (metrics_enabled) {
                 stats->cpu_layers_td += 1;
                 stats->cpu_nodes_expanded += mdd->layers[layer_topdown].size();
             }
-            val_topdown = 0;
-            const int layer_size = mdd->layers[layer_topdown].size();
-            CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_topdown)
-            for (int i = 0; i < layer_size; ++i) {
-                val_topdown += topdown_layer_value(mdd, mdd->layers[layer_topdown][i]);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                val_topdown = 0;
+                const int layer_size = mdd->layers[layer_topdown].size();
+                CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_topdown)
+                for (int i = 0; i < layer_size; ++i) {
+                    val_topdown += topdown_layer_value(mdd, mdd->layers[layer_topdown][i]);
+                }
             }
             const long long layer_survivors = count_mdd_survivors_topdown_layer(mdd, layer_topdown);
             if (stats != NULL) {
@@ -450,16 +480,22 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
             const int next_layer = layer_bottomup - 1;
             const long long layer_candidates = count_mdd_candidates_bottomup_layer(mdd, next_layer);
             --layer_bottomup;
-            expand_layer_bottomup_mdd_cpu(mdd, layer_bottomup, mgmr, parallel_mode, threads);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_propagation_bu_s : NULL);
+                expand_layer_bottomup_mdd_cpu(mdd, layer_bottomup, mgmr, parallel_mode, threads);
+            }
             if (metrics_enabled) {
                 stats->cpu_layers_bu += 1;
                 stats->cpu_nodes_expanded += mdd->layers[layer_bottomup].size();
             }
-            val_bottomup = 0;
-            const int layer_size = mdd->layers[layer_bottomup].size();
-            CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_bottomup)
-            for (int i = 0; i < layer_size; ++i) {
-                val_bottomup += bottomup_layer_value(mdd, mdd->layers[layer_bottomup][i]);
+            {
+                ScopedWallTimer timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                val_bottomup = 0;
+                const int layer_size = mdd->layers[layer_bottomup].size();
+                CUMODD_OMP_PARALLEL_FOR_REDUCTION_SUM_IF(parallel_mode, threads, val_bottomup)
+                for (int i = 0; i < layer_size; ++i) {
+                    val_bottomup += bottomup_layer_value(mdd, mdd->layers[layer_bottomup][i]);
+                }
             }
             const long long layer_survivors =
                 count_mdd_survivors_bottomup_layer(mdd, layer_bottomup);
@@ -482,7 +518,7 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
         metrics_enabled ? WallClock::now() : WallClock::time_point();
     std::sort(cutset.begin(), cutset.end(), CompareMDDNode());
     if (metrics_enabled) {
-        stats->wall_cutset_sort_s += wall_elapsed_s(cutset_sort_begin);
+        stats->timing.wall_cutset_sort_s += wall_elapsed_s(cutset_sort_begin);
     }
 
     long int expected_size = 0;
@@ -516,14 +552,14 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
             }
         }
         if (metrics_enabled) {
-            stats->wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
+            stats->timing.wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
         }
         const WallClock::time_point partial_merge_begin =
             metrics_enabled ? WallClock::now() : WallClock::time_point();
         paretoFrontier = parallel_reduce_partial_frontiers(partial, parallel_mode, threads);
         if (metrics_enabled) {
-            stats->wall_cutset_partial_merge_s += wall_elapsed_s(partial_merge_begin);
-            stats->wall_join_s += wall_elapsed_s(join_begin);
+            stats->timing.wall_cutset_partial_merge_s += wall_elapsed_s(partial_merge_begin);
+            stats->timing.wall_join_s += wall_elapsed_s(join_begin);
         }
     } else {
         paretoFrontier = new ParetoFrontier;
@@ -539,8 +575,8 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
             paretoFrontier->convolute(*(node->pareto_frontier), *(node->pareto_frontier_bu));
         }
         if (metrics_enabled) {
-            stats->wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
-            stats->wall_join_s += wall_elapsed_s(join_begin);
+            stats->timing.wall_cutset_convolution_s += wall_elapsed_s(convolution_begin);
+            stats->timing.wall_join_s += wall_elapsed_s(join_begin);
         }
     }
     if (stats != NULL) {

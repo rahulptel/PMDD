@@ -7,7 +7,7 @@
 #ifndef STATS_HPP_
 #define STATS_HPP_
 
-#include <ctime>
+#include "timing.hpp"
 #include <string>
 #include <vector>
 
@@ -16,8 +16,7 @@
 // This is the canonical runtime stats object.
 //
 struct EnumerationStats {
-    // Time spent in state-dominance filtering (CPU seconds)
-    double cpu_state_dominance_s;
+    EnumerationTiming timing;
     // Solutions filtered by pareto dominance
     int dominance_filtered_total;
     // Layer where coupling happened
@@ -25,26 +24,6 @@ struct EnumerationStats {
     // Number of Pareto solutions produced by the run
     int num_solutions;
 
-    // End-to-end timing (seconds)
-    double cpu_compile_s;
-    double cpu_enumeration_s;
-    double cpu_total_s;
-    double wall_compile_s;
-    double wall_enumeration_s;
-
-    // Aggregated wall times (seconds) for CPU phases
-    double wall_state_dominance_s;
-    double wall_cutset_sort_s;
-    double wall_cutset_convolution_s;
-    double wall_cutset_partial_merge_s;
-
-    // Aggregated wall times (seconds) for GPU packing and join phases
-    double wall_pack_transfer_s;
-    double wall_join_s;
-    // Aggregated CUDA kernel times captured with cudaEvent_t (seconds)
-    double kernel_expand_td_s;
-    double kernel_dominance_s;
-    double kernel_total_s;
     // Peak CPU memory usage (bytes) sampled with getrusage.
     long long cpu_mem_peak_bytes;
 
@@ -70,13 +49,26 @@ struct EnumerationStats {
     long long cpu_nodes_expanded;
     int cpu_cutset_size;
 
+    void reset_enumeration_metrics() {
+        timing.reset();
+        gpu_mem_peak_used_bytes = 0;
+        gpu_mem_peak_reserved_bytes = 0;
+        work_candidates_total = 0;
+        work_candidates_peak = 0;
+        work_frontier_survivors_total = 0;
+        work_frontier_peak_points = 0;
+        work_join_products_total = 0;
+        std_candidates_per_layer.clear();
+        std_frontier_survivors_per_layer.clear();
+        cpu_layers_td = 0;
+        cpu_layers_bu = 0;
+        cpu_nodes_expanded = 0;
+        cpu_cutset_size = 0;
+    }
+
     EnumerationStats()
-        : cpu_state_dominance_s(0.0), dominance_filtered_total(0), layer_coupling(0),
-          num_solutions(0), cpu_compile_s(0.0), cpu_enumeration_s(0.0), cpu_total_s(0.0),
-          wall_compile_s(0.0), wall_enumeration_s(0.0), wall_state_dominance_s(0.0),
-          wall_cutset_sort_s(0.0), wall_cutset_convolution_s(0.0), wall_cutset_partial_merge_s(0.0),
-          wall_pack_transfer_s(0.0), wall_join_s(0.0), kernel_expand_td_s(0.0),
-          kernel_dominance_s(0.0), kernel_total_s(0.0), cpu_mem_peak_bytes(0),
+        : dominance_filtered_total(0), layer_coupling(0),
+          num_solutions(0), cpu_mem_peak_bytes(0),
           gpu_mem_peak_used_bytes(0), gpu_mem_peak_reserved_bytes(0), work_candidates_total(0),
           work_candidates_peak(0), work_frontier_survivors_total(0), work_frontier_peak_points(0),
           work_join_products_total(0), std_candidates_per_layer(),

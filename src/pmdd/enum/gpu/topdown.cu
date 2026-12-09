@@ -45,6 +45,7 @@ struct LayerDominanceContext {
     std::string *reason;
     bool *warned_non_knapsack;
     bool failed;
+    CudaTimingContext *device_timer;
 };
 
 thread_local LayerDominanceContext *g_layer_dom_ctx = NULL;
@@ -363,9 +364,10 @@ struct IsPositiveInt {
 inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, EnumerationStats *stats,
                                            LayerDominanceContext *ctx) {
     if (ctx == NULL || ctx->next_sizes == NULL || ctx->next_offsets == NULL ||
-        ctx->next_points == NULL) {
+        ctx->next_points == NULL || ctx->device_timer == NULL) {
         return fail_layer_filter(ctx, "Invalid CUDA dominance layer context");
     }
+    CudaTimingContext &timer = *ctx->device_timer;
     if (ctx->layer_min_weight == NULL || ctx->layer_single_parent_id == NULL ||
         ctx->layer_single_parent_arc == NULL) {
         return fail_layer_filter(
@@ -388,9 +390,11 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
     }
 
     thrust::device_vector<int> d_active_nodes(next_nodes, 0);
+    if (!timer.begin(&DeviceTiming::compaction_s)) return false;
     auto active_end = thrust::copy_if(
         thrust::make_counting_iterator<int>(0), thrust::make_counting_iterator<int>(next_nodes),
         ctx->next_sizes->begin(), d_active_nodes.begin(), IsPositiveInt());
+    if (!timer.end()) return false;
     const int active_size = active_end - d_active_nodes.begin();
     if (active_size <= 1) {
         return true;
@@ -398,21 +402,21 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
     d_active_nodes.resize(active_size);
 
     thrust::device_vector<int> d_keys(active_size, 0);
+    if (!timer.begin(&DeviceTiming::copy_s)) return false;
     thrust::gather(d_active_nodes.begin(), d_active_nodes.end(), ctx->layer_min_weight->begin(),
                    d_keys.begin());
+    if (!timer.end()) return false;
+    if (!timer.begin(&DeviceTiming::sort_s)) return false;
     thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_active_nodes.begin(),
                         thrust::greater<int>());
+    if (!timer.end()) return false;
 
     const int num_targets = active_size - 1;
     thrust::device_vector<int> d_target_nodes(num_targets, 0);
     thrust::device_vector<int> d_cmp_node_a(num_targets, -1);
     thrust::device_vector<int> d_cmp_node_b(num_targets, -1);
 
-    ScopedCudaEventTimer build_pairs_timer("cudaEventCreate/build_knapsack_dominance_pairs_kernel",
-                                           ctx->reason);
-    if (!build_pairs_timer.ok()) {
-        return false;
-    }
+    if (!timer.begin(&DeviceTiming::generation_s)) return false;
     build_knapsack_dominance_pairs_kernel<<<ceil_div(num_targets, kThreadsPerBlock),
                                             kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(d_active_nodes.data()), active_size,
@@ -421,12 +425,7 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
         thrust::raw_pointer_cast(d_target_nodes.data()),
         thrust::raw_pointer_cast(d_cmp_node_a.data()),
         thrust::raw_pointer_cast(d_cmp_node_b.data()));
-    if (!sync_kernel("build_knapsack_dominance_pairs_kernel", ctx->reason)) {
-        return false;
-    }
-    if (!build_pairs_timer.finish_and_add(
-            stats != NULL ? &stats->kernel_dominance_s : NULL,
-            "cudaEventElapsedTime/build_knapsack_dominance_pairs_kernel")) {
+    if (!timer.end()) {
         return false;
     }
 
@@ -440,11 +439,7 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
     }
 
     thrust::device_vector<int> d_keep(old_total, 1);
-    ScopedCudaEventTimer mark_knapsack_timer("cudaEventCreate/mark_dominated_knapsack_pairs_kernel",
-                                             ctx->reason);
-    if (!mark_knapsack_timer.ok()) {
-        return false;
-    }
+    if (!timer.begin(&DeviceTiming::filtering_s)) return false;
     mark_dominated_knapsack_pairs_kernel<<<num_targets, kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(d_target_nodes.data()),
         thrust::raw_pointer_cast(d_cmp_node_a.data()),
@@ -452,60 +447,43 @@ inline bool apply_knapsack_state_dominance(BDD *bdd, const int layer, Enumeratio
         thrust::raw_pointer_cast(ctx->next_offsets->data()),
         thrust::raw_pointer_cast(ctx->next_points->data()), num_targets,
         thrust::raw_pointer_cast(d_keep.data()));
-    if (!sync_kernel("mark_dominated_knapsack_pairs_kernel", ctx->reason)) {
-        return false;
-    }
-    if (!mark_knapsack_timer.finish_and_add(
-            stats != NULL ? &stats->kernel_dominance_s : NULL,
-            "cudaEventElapsedTime/mark_dominated_knapsack_pairs_kernel")) {
+    if (!timer.end()) {
         return false;
     }
 
     thrust::device_vector<int> d_filtered_sizes(next_nodes, 0);
-    ScopedCudaEventTimer recompute_sizes_timer("cudaEventCreate/recompute_sizes_from_keep_kernel",
-                                               ctx->reason);
-    if (!recompute_sizes_timer.ok()) {
-        return false;
-    }
+    if (!timer.begin(&DeviceTiming::generation_s)) return false;
     recompute_sizes_from_keep_kernel<<<ceil_div(next_nodes, kThreadsPerBlock), kThreadsPerBlock>>>(
         thrust::raw_pointer_cast(ctx->next_offsets->data()),
         thrust::raw_pointer_cast(d_keep.data()), next_nodes,
         thrust::raw_pointer_cast(d_filtered_sizes.data()));
-    if (!sync_kernel("recompute_sizes_from_keep_kernel", ctx->reason)) {
-        return false;
-    }
-    if (!recompute_sizes_timer.finish_and_add(
-            stats != NULL ? &stats->kernel_dominance_s : NULL,
-            "cudaEventElapsedTime/recompute_sizes_from_keep_kernel")) {
+    if (!timer.end()) {
         return false;
     }
 
     thrust::device_vector<int> d_filtered_offsets(next_nodes + 1, 0);
+    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
     thrust::exclusive_scan(d_filtered_sizes.begin(), d_filtered_sizes.end(),
                            d_filtered_offsets.begin());
+    if (!timer.end()) return false;
+    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
     const int new_total = thrust::reduce(d_keep.begin(), d_keep.end(), 0);
+    if (!timer.end()) return false;
     d_filtered_offsets[next_nodes] = new_total;
 
     thrust::device_vector<ObjType> d_filtered_points(new_total * NOBJS, 0);
     if (new_total > 0) {
         thrust::device_vector<int> d_keep_prefix(old_total, 0);
+        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
         thrust::exclusive_scan(d_keep.begin(), d_keep.end(), d_keep_prefix.begin());
+        if (!timer.end()) return false;
 
-        ScopedCudaEventTimer scatter_dom_timer(
-            "cudaEventCreate/compact_alive_points_kernel_dominance", ctx->reason);
-        if (!scatter_dom_timer.ok()) {
-            return false;
-        }
+        if (!timer.begin(&DeviceTiming::compaction_s)) return false;
         compact_alive_points_kernel<<<ceil_div(old_total, kThreadsPerBlock), kThreadsPerBlock>>>(
             thrust::raw_pointer_cast(d_keep.data()), thrust::raw_pointer_cast(d_keep_prefix.data()),
             thrust::raw_pointer_cast(ctx->next_points->data()),
             thrust::raw_pointer_cast(d_filtered_points.data()), old_total);
-        if (!sync_kernel("compact_alive_points_kernel_dominance", ctx->reason)) {
-            return false;
-        }
-        if (!scatter_dom_timer.finish_and_add(
-                stats != NULL ? &stats->kernel_dominance_s : NULL,
-                "cudaEventElapsedTime/compact_alive_points_kernel_dominance")) {
+        if (!timer.end()) {
             return false;
         }
     }
@@ -553,6 +531,9 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                       const int state_dominance, EnumerationStats *stats,
                                       std::string *reason,
                                       long long max_candidate_points_per_batch) {
+    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+                            stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
+    CudaTimingContext state_timer(stats != NULL ? &stats->timing.state_dominance_device : NULL, reason);
     if (bdd == NULL) {
         set_reason(reason, "BDD pointer is NULL");
         return NULL;
@@ -585,6 +566,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                     stats);
     const bool pack_knapsack_meta = (problem_type == 1 && state_dominance > 0);
 
+    ScopedWallTimer init_timer(stats != NULL ? &stats->timing.wall_frontier_init_s : NULL);
     thrust::host_vector<int> h_prev_sizes(root_nodes, 0);
     h_prev_sizes[root_idx] = 1;
 
@@ -596,8 +578,9 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
     thrust::device_vector<ObjType> d_prev_points(NOBJS, 0);
     bool warned_non_knapsack_dominance = false;
 
+    init_timer.stop();
     for (int l = 1; l < bdd->num_layers; ++l) {
-        const auto layer_begin = std::chrono::steady_clock::now();
+        ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
         const int prev_nodes = bdd->layers[l - 1].size();
         const int next_nodes = bdd->layers[l].size();
         long long layer_candidates = 0;
@@ -618,27 +601,20 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
             thrust::device_vector<int> d_edge_counts(num_edges, 0);
             thrust::device_vector<int> d_edge_offsets(num_edges + 1, 0);
 
-            ScopedCudaEventTimer edge_counts_timer("cudaEventCreate/count_edge_candidates_kernel",
-                                                   reason);
-            if (!edge_counts_timer.ok()) {
-                return NULL;
-            }
+            if (!timer.begin(&DeviceTiming::generation_s)) return NULL;
             count_edge_candidates_kernel<<<ceil_div(num_edges, kThreadsPerBlock),
                                            kThreadsPerBlock>>>(
                 thrust::raw_pointer_cast(packed.td_edge_src.data()),
                 thrust::raw_pointer_cast(d_prev_offsets.data()),
                 thrust::raw_pointer_cast(d_edge_counts.data()), num_edges);
-            if (!sync_kernel("count_edge_candidates_kernel", reason)) {
-                return NULL;
-            }
-            if (!edge_counts_timer.finish_and_add(
-                    stats != NULL ? &stats->kernel_expand_td_s : NULL,
-                    "cudaEventElapsedTime/count_edge_candidates_kernel")) {
+            if (!timer.end()) {
                 return NULL;
             }
 
+            if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
             thrust::exclusive_scan(d_edge_counts.begin(), d_edge_counts.end(),
                                    d_edge_offsets.begin());
+            if (!timer.end()) return NULL;
             const int last_offset = d_edge_offsets[num_edges - 1];
             const int last_count = d_edge_counts[num_edges - 1];
             const int total_candidates = last_offset + last_count;
@@ -647,23 +623,14 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
 
             if (total_candidates > 0) {
                 thrust::device_vector<int> d_dst_blocks(next_nodes, 0);
-                ScopedCudaEventTimer dst_counts_timer(
-                    "cudaEventCreate/count_destination_candidates_kernel", reason);
-                if (!dst_counts_timer.ok()) {
-                    return NULL;
-                }
+                if (!timer.begin(&DeviceTiming::generation_s)) return NULL;
                 count_destination_candidates_kernel<<<ceil_div(next_nodes, kThreadsPerBlock),
                                                       kThreadsPerBlock>>>(
                     thrust::raw_pointer_cast(packed.td_in_edge_offsets.data()),
                     thrust::raw_pointer_cast(d_edge_offsets.data()), next_nodes,
                     thrust::raw_pointer_cast(d_cand_counts.data()),
                     thrust::raw_pointer_cast(d_dst_blocks.data()));
-                if (!sync_kernel("count_destination_candidates_kernel", reason)) {
-                    return NULL;
-                }
-                if (!dst_counts_timer.finish_and_add(
-                        stats != NULL ? &stats->kernel_expand_td_s : NULL,
-                        "cudaEventElapsedTime/count_destination_candidates_kernel")) {
+                if (!timer.end()) {
                     return NULL;
                 }
                 layer_candidates_std = population_std_from_device_counts(d_cand_counts);
@@ -677,6 +644,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
 
                     int dst_begin = 0;
                     while (dst_begin < next_nodes) {
+                        ScopedWallTimer batch_timer(timer.batch_prepare());
                         int dst_end = dst_begin + 1;
                         long long batch_candidates =
                             static_cast<long long>(h_edge_offsets[h_in_edge_offsets[dst_end]]) -
@@ -714,9 +682,11 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                         thrust::device_vector<int> d_batch_in_offsets = h_batch_in_offsets;
                         thrust::device_vector<int> d_batch_edge_offsets(batch_edges + 1, 0);
 
+                        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                         thrust::exclusive_scan(d_edge_counts.begin() + edge_begin,
                                                d_edge_counts.begin() + edge_end,
                                                d_batch_edge_offsets.begin());
+                        if (!timer.end()) return NULL;
                         const int batch_last_offset = d_batch_edge_offsets[batch_edges - 1];
                         const int batch_last_count = d_edge_counts[edge_end - 1];
                         const int batch_total_candidates = batch_last_offset + batch_last_count;
@@ -726,13 +696,10 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                             continue;
                         }
 
+                        batch_timer.stop();
                         thrust::device_vector<ObjType> d_batch_cand_points(
                             batch_total_candidates * NOBJS, 0);
-                        ScopedCudaEventTimer batch_expand_timer(
-                            "cudaEventCreate/batch_materialize_edge_candidates_kernel", reason);
-                        if (!batch_expand_timer.ok()) {
-                            return NULL;
-                        }
+                        if (!timer.begin(&DeviceTiming::generation_s)) return NULL;
                         materialize_edge_candidates_kernel<<<
                             ceil_div(batch_edges, kThreadsPerBlock), kThreadsPerBlock>>>(
                             thrust::raw_pointer_cast(packed.td_edge_src.data()) + edge_begin,
@@ -743,12 +710,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                             thrust::raw_pointer_cast(d_prev_offsets.data()),
                             thrust::raw_pointer_cast(d_prev_points.data()), batch_edges,
                             thrust::raw_pointer_cast(d_batch_cand_points.data()));
-                        if (!sync_kernel("batch_materialize_edge_candidates_kernel", reason)) {
-                            return NULL;
-                        }
-                        if (!batch_expand_timer.finish_and_add(
-                                stats != NULL ? &stats->kernel_expand_td_s : NULL,
-                                "cudaEventElapsedTime/batch_materialize_edge_candidates_kernel")) {
+                        if (!timer.end()) {
                             return NULL;
                         }
                         if (stats != NULL &&
@@ -760,35 +722,37 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
 
                         thrust::device_vector<int> d_batch_sizes(batch_nodes, 0);
                         thrust::device_vector<int> d_batch_blocks(batch_nodes, 0);
+                        if (!timer.begin(&DeviceTiming::generation_s)) return NULL;
                         count_destination_candidates_kernel<<<
                             ceil_div(batch_nodes, kThreadsPerBlock), kThreadsPerBlock>>>(
                             thrust::raw_pointer_cast(d_batch_in_offsets.data()),
                             thrust::raw_pointer_cast(d_batch_edge_offsets.data()), batch_nodes,
                             thrust::raw_pointer_cast(d_batch_sizes.data()),
                             thrust::raw_pointer_cast(d_batch_blocks.data()));
-                        if (!sync_kernel("batch_count_destination_candidates_kernel", reason)) {
+                        if (!timer.end()) {
                             return NULL;
                         }
 
                         thrust::device_vector<int> d_batch_alive(batch_total_candidates, 0);
                         thrust::device_vector<int> d_batch_next_sizes(batch_nodes, 0);
+                        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                         const int batch_max_seg_size = thrust::reduce(
                             d_batch_sizes.begin(), d_batch_sizes.end(), 0, thrust::maximum<int>());
+                        if (!timer.end()) return NULL;
                         if (batch_max_seg_size > 0) {
                             thrust::device_vector<int> d_batch_block_offsets(batch_nodes + 1, 0);
+                            if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                             thrust::exclusive_scan(d_batch_blocks.begin(), d_batch_blocks.end(),
                                                    d_batch_block_offsets.begin());
+                            if (!timer.end()) return NULL;
+                            if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                             d_batch_block_offsets[batch_nodes] =
                                 thrust::reduce(d_batch_blocks.begin(), d_batch_blocks.end(), 0);
+                            if (!timer.end()) return NULL;
 
                             const int batch_total_blocks = d_batch_block_offsets[batch_nodes];
                             if (batch_total_blocks > 0) {
-                                ScopedCudaEventTimer batch_dom_timer(
-                                    "cudaEventCreate/batch_mark_dominated_by_dst_dynamic_1d_kernel",
-                                    reason);
-                                if (!batch_dom_timer.ok()) {
-                                    return NULL;
-                                }
+                                if (!timer.begin(&DeviceTiming::filtering_s)) return NULL;
                                 mark_dominated_by_dst_dynamic_1d_kernel<<<batch_total_blocks,
                                                                           kThreadsPerBlock>>>(
                                     thrust::raw_pointer_cast(d_batch_cand_points.data()),
@@ -797,33 +761,26 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                     thrust::raw_pointer_cast(d_batch_block_offsets.data()),
                                     batch_nodes, thrust::raw_pointer_cast(d_batch_alive.data()),
                                     thrust::raw_pointer_cast(d_batch_next_sizes.data()));
-                                if (!sync_kernel("batch_mark_dominated_by_dst_dynamic_1d_kernel",
-                                                 reason)) {
-                                    return NULL;
-                                }
-                                if (!batch_dom_timer.finish_and_add(
-                                        stats != NULL ? &stats->kernel_dominance_s : NULL,
-                                        "cudaEventElapsedTime/"
-                                        "batch_mark_dominated_by_dst_dynamic_1d_kernel")) {
+                                if (!timer.end()) {
                                     return NULL;
                                 }
                             }
                         }
 
                         thrust::device_vector<int> d_batch_alive_prefix(batch_total_candidates, 0);
+                        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                         thrust::exclusive_scan(d_batch_alive.begin(), d_batch_alive.end(),
                                                d_batch_alive_prefix.begin());
+                        if (!timer.end()) return NULL;
+                        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                         const int batch_total_next =
                             thrust::reduce(d_batch_next_sizes.begin(), d_batch_next_sizes.end(), 0);
+                        if (!timer.end()) return NULL;
 
                         thrust::device_vector<ObjType> d_batch_next_points(batch_total_next * NOBJS,
                                                                            0);
                         if (batch_total_next > 0) {
-                            ScopedCudaEventTimer batch_scatter_timer(
-                                "cudaEventCreate/batch_compact_alive_points_kernel", reason);
-                            if (!batch_scatter_timer.ok()) {
-                                return NULL;
-                            }
+                            if (!timer.begin(&DeviceTiming::compaction_s)) return NULL;
                             compact_alive_points_kernel<<<ceil_div(batch_total_candidates,
                                                                    kThreadsPerBlock),
                                                           kThreadsPerBlock>>>(
@@ -832,40 +789,39 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                 thrust::raw_pointer_cast(d_batch_cand_points.data()),
                                 thrust::raw_pointer_cast(d_batch_next_points.data()),
                                 batch_total_candidates);
-                            if (!sync_kernel("batch_compact_alive_points_kernel", reason)) {
-                                return NULL;
-                            }
-                            if (!batch_scatter_timer.finish_and_add(
-                                    stats != NULL ? &stats->kernel_expand_td_s : NULL,
-                                    "cudaEventElapsedTime/batch_compact_alive_points_kernel")) {
+                            if (!timer.end()) {
                                 return NULL;
                             }
 
                             const size_t old_size = d_next_points.size();
                             d_next_points.resize(old_size + d_batch_next_points.size());
+                            if (!timer.begin(&DeviceTiming::copy_s)) return NULL;
                             thrust::copy(d_batch_next_points.begin(), d_batch_next_points.end(),
                                          d_next_points.begin() + old_size);
+                            if (!timer.end()) return NULL;
                         }
 
+                        if (!timer.begin(&DeviceTiming::copy_s)) return NULL;
                         thrust::copy(d_batch_next_sizes.begin(), d_batch_next_sizes.end(),
                                      d_next_sizes.begin() + dst_begin);
+                        if (!timer.end()) return NULL;
 
                         dst_begin = dst_end;
                     }
 
+                    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                     const int total_next =
                         thrust::reduce(d_next_sizes.begin(), d_next_sizes.end(), 0);
+                    if (!timer.end()) return NULL;
+                    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                     thrust::exclusive_scan(d_next_sizes.begin(), d_next_sizes.end(),
                                            d_next_offsets.begin());
+                    if (!timer.end()) return NULL;
                     d_next_offsets[next_nodes] = total_next;
                 } else {
                     thrust::device_vector<ObjType> d_cand_points(total_candidates * NOBJS, 0);
 
-                    ScopedCudaEventTimer expand_timer(
-                        "cudaEventCreate/materialize_edge_candidates_kernel", reason);
-                    if (!expand_timer.ok()) {
-                        return NULL;
-                    }
+                    if (!timer.begin(&DeviceTiming::generation_s)) return NULL;
                     materialize_edge_candidates_kernel<<<ceil_div(num_edges, kThreadsPerBlock),
                                                          kThreadsPerBlock>>>(
                         thrust::raw_pointer_cast(packed.td_edge_src.data()),
@@ -875,12 +831,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                         thrust::raw_pointer_cast(d_prev_offsets.data()),
                         thrust::raw_pointer_cast(d_prev_points.data()), num_edges,
                         thrust::raw_pointer_cast(d_cand_points.data()));
-                    if (!sync_kernel("materialize_edge_candidates_kernel", reason)) {
-                        return NULL;
-                    }
-                    if (!expand_timer.finish_and_add(
-                            stats != NULL ? &stats->kernel_expand_td_s : NULL,
-                            "cudaEventElapsedTime/materialize_edge_candidates_kernel")) {
+                    if (!timer.end()) {
                         return NULL;
                     }
                     // Primary peak checkpoint: candidate points are fully materialized before
@@ -893,21 +844,23 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                     }
 
                     thrust::device_vector<int> d_alive(total_candidates, 0);
+                    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                     const int max_seg_size = thrust::reduce(
                         d_cand_counts.begin(), d_cand_counts.end(), 0, thrust::maximum<int>());
+                    if (!timer.end()) return NULL;
                     if (max_seg_size > 0) {
                         thrust::device_vector<int> d_block_offsets(next_nodes + 1, 0);
+                        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                         thrust::exclusive_scan(d_dst_blocks.begin(), d_dst_blocks.end(),
                                                d_block_offsets.begin());
+                        if (!timer.end()) return NULL;
+                        if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                         d_block_offsets[next_nodes] =
                             thrust::reduce(d_dst_blocks.begin(), d_dst_blocks.end(), 0);
+                        if (!timer.end()) return NULL;
                         const int total_blocks = d_block_offsets[next_nodes];
                         if (total_blocks > 0) {
-                            ScopedCudaEventTimer dom_timer(
-                                "cudaEventCreate/mark_dominated_by_dst_dynamic_1d_kernel", reason);
-                            if (!dom_timer.ok()) {
-                                return NULL;
-                            }
+                            if (!timer.begin(&DeviceTiming::filtering_s)) return NULL;
                             mark_dominated_by_dst_dynamic_1d_kernel<<<total_blocks,
                                                                       kThreadsPerBlock>>>(
                                 thrust::raw_pointer_cast(d_cand_points.data()),
@@ -916,46 +869,37 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                                 thrust::raw_pointer_cast(d_block_offsets.data()), next_nodes,
                                 thrust::raw_pointer_cast(d_alive.data()),
                                 thrust::raw_pointer_cast(d_next_sizes.data()));
-                            if (!sync_kernel("mark_dominated_by_dst_dynamic_1d_kernel", reason)) {
-                                return NULL;
-                            }
-                            if (!dom_timer.finish_and_add(
-                                    stats != NULL ? &stats->kernel_dominance_s : NULL,
-                                    "cudaEventElapsedTime/"
-                                    "mark_dominated_by_dst_dynamic_1d_kernel")) {
+                            if (!timer.end()) {
                                 return NULL;
                             }
                         }
                     }
 
                     thrust::device_vector<int> d_alive_prefix(total_candidates, 0);
+                    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                     thrust::exclusive_scan(d_alive.begin(), d_alive.end(), d_alive_prefix.begin());
+                    if (!timer.end()) return NULL;
+                    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                     const int total_next =
                         thrust::reduce(d_next_sizes.begin(), d_next_sizes.end(), 0);
+                    if (!timer.end()) return NULL;
 
+                    if (!timer.begin(&DeviceTiming::scan_reduce_s)) return NULL;
                     thrust::exclusive_scan(d_next_sizes.begin(), d_next_sizes.end(),
                                            d_next_offsets.begin());
+                    if (!timer.end()) return NULL;
                     d_next_offsets[next_nodes] = total_next;
 
                     d_next_points.resize(total_next * NOBJS);
                     if (total_next > 0) {
-                        ScopedCudaEventTimer scatter_timer(
-                            "cudaEventCreate/compact_alive_points_kernel", reason);
-                        if (!scatter_timer.ok()) {
-                            return NULL;
-                        }
+                        if (!timer.begin(&DeviceTiming::compaction_s)) return NULL;
                         compact_alive_points_kernel<<<ceil_div(total_candidates, kThreadsPerBlock),
                                                       kThreadsPerBlock>>>(
                             thrust::raw_pointer_cast(d_alive.data()),
                             thrust::raw_pointer_cast(d_alive_prefix.data()),
                             thrust::raw_pointer_cast(d_cand_points.data()),
                             thrust::raw_pointer_cast(d_next_points.data()), total_candidates);
-                        if (!sync_kernel("compact_alive_points_kernel", reason)) {
-                            return NULL;
-                        }
-                        if (!scatter_timer.finish_and_add(
-                                stats != NULL ? &stats->kernel_expand_td_s : NULL,
-                                "cudaEventElapsedTime/compact_alive_points_kernel")) {
+                        if (!timer.end()) {
                             return NULL;
                         }
                     }
@@ -963,7 +907,9 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
             }
         }
 
+        propagation_timer.stop();
         if (state_dominance > 0) {
+            ScopedWallTimer dominance_timer(stats != NULL ? &stats->timing.wall_state_dominance_s : NULL);
             LayerDominanceContext dom_ctx;
             dom_ctx.next_sizes = &d_next_sizes;
             dom_ctx.next_offsets = &d_next_offsets;
@@ -974,12 +920,13 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
             dom_ctx.reason = reason;
             dom_ctx.warned_non_knapsack = &warned_non_knapsack_dominance;
             dom_ctx.failed = false;
+            dom_ctx.device_timer = &state_timer;
 
             g_layer_dom_ctx = &dom_ctx;
             clock_t init = clock();
             MultiobjEnum::filter_dominance_cuda(bdd, l, problem_type, state_dominance, stats);
             if (stats != NULL) {
-                stats->cpu_state_dominance_s +=
+                stats->timing.cpu_state_dominance_s +=
                     static_cast<double>(clock() - init) / CLOCKS_PER_SEC;
             }
             g_layer_dom_ctx = NULL;
@@ -1008,6 +955,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
         d_prev_points.swap(d_next_points);
     }
 
+    ScopedWallTimer result_timer(stats != NULL ? &stats->timing.wall_result_transfer_s : NULL);
     const int term_idx = bdd->get_terminal()->index;
     thrust::host_vector<int> h_offsets = d_prev_offsets;
     if (term_idx < 0 || term_idx + 1 >= h_offsets.size()) {
@@ -1027,6 +975,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                   frontier->sols.begin());
     }
 
+    result_timer.stop();
     if (reason != NULL) {
         reason->clear();
     }
@@ -1037,7 +986,6 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
         }
         stats->gpu_mem_peak_used_bytes = gpu_mem_peak_used_bytes;
         stats->gpu_mem_peak_reserved_bytes = gpu_mem_peak_reserved_bytes;
-        stats->kernel_total_s = stats->kernel_expand_td_s + stats->kernel_dominance_s;
     }
     return frontier;
 }
@@ -1053,14 +1001,14 @@ bool topdown_expand_mdd_layer(
     std::string *reason, long long max_candidate_points_per_batch, long long *total_candidates_out,
     long long *total_next_out, double *std_candidates_out, double *std_survivors_out,
     long long *gpu_mem_baseline_used_bytes, long long *gpu_mem_peak_used_bytes,
-    long long *gpu_mem_peak_reserved_bytes) {
+    long long *gpu_mem_peak_reserved_bytes, CudaTimingContext *device_timer) {
 
     return expand_layer_frontiers(
         packed_layer.td_in_edge_offsets, packed_layer.td_edge_src, packed_layer.td_edge_weights,
         packed_layer.td_num_edges, packed_layer.num_nodes, d_prev_offsets, d_prev_points,
         d_next_sizes, d_next_offsets, d_next_points, reason, max_candidate_points_per_batch,
         total_candidates_out, total_next_out, std_candidates_out, std_survivors_out,
-        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes);
+        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes, device_timer);
 }
 
 // ---------------------------------------------------------------
@@ -1074,12 +1022,12 @@ bool topdown_expand_bdd_layer(
     std::string *reason, long long max_candidate_points_per_batch, long long *total_candidates_out,
     long long *total_next_out, double *std_candidates_out, double *std_survivors_out,
     long long *gpu_mem_baseline_used_bytes, long long *gpu_mem_peak_used_bytes,
-    long long *gpu_mem_peak_reserved_bytes) {
+    long long *gpu_mem_peak_reserved_bytes, CudaTimingContext *device_timer) {
 
     return expand_layer_frontiers(
         packed_layer.td_in_edge_offsets, packed_layer.td_edge_src, packed_layer.td_edge_weights,
         packed_layer.td_num_edges, packed_layer.num_nodes, d_prev_offsets, d_prev_points,
         d_next_sizes, d_next_offsets, d_next_points, reason, max_candidate_points_per_batch,
         total_candidates_out, total_next_out, std_candidates_out, std_survivors_out,
-        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes);
+        gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes, device_timer);
 }

@@ -409,7 +409,9 @@ def extract_metrics_for_key(key: RowKey, record: dict, farm: str, run_hint: str)
 
     try:
         wall = record["timing"]["wall"]
-        total_wall_s = float(wall["wall_compile_s"]) + float(wall["wall_enumeration_s"])
+        # Older records omit read time (BDD included it in compilation).
+        total_wall_s = (float(wall.get("wall_read_s", 0.0)) +
+                        float(wall["wall_compile_s"]) + float(wall["wall_enumeration_s"]))
         enum_wall_s = float(wall["wall_enumeration_s"])
     except (KeyError, TypeError, ValueError) as exc:
         warn(f"Malformed stats payload for {farm}/{run_hint}: {exc}")

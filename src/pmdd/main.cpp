@@ -106,15 +106,23 @@ int main(int argc, char *argv[]) {
     // Read problem instance and construct BDD
     BDD *bdd = NULL;
     vector<vector<int>> obj_coeffs;
-    const WallClock::time_point compilation_wall_begin = WallClock::now();
-    const clock_t compilation_cpu_begin = clock();
+    double instance_read_wall_s = 0.0;
+    double instance_read_cpu_s = 0.0;
+    WallClock::time_point compilation_wall_begin;
+    clock_t compilation_cpu_begin = 0;
 
     // --- Knapsack ---
     if (problem_type == 1) {
 
         // Read instance
+        const auto read_wall_begin = WallClock::now();
+        const clock_t read_cpu_begin = clock();
         KnapsackInstance inst;
         inst.read(const_cast<char *>(input_path.c_str()));
+        instance_read_cpu_s = static_cast<double>(clock() - read_cpu_begin) / CLOCKS_PER_SEC;
+        instance_read_wall_s = std::chrono::duration<double>(WallClock::now() - read_wall_begin).count();
+        compilation_wall_begin = WallClock::now();
+        compilation_cpu_begin = clock();
 
         // Construct BDD
         KnapsackBDDConstructor bddCons(&inst);
@@ -161,7 +169,13 @@ int main(int argc, char *argv[]) {
     else if (problem_type == 2) {
 
         // read instance
+        const auto read_wall_begin = WallClock::now();
+        const clock_t read_cpu_begin = clock();
         SetPackingInstance setpack(input_path.c_str());
+        instance_read_cpu_s = static_cast<double>(clock() - read_cpu_begin) / CLOCKS_PER_SEC;
+        instance_read_wall_s = std::chrono::duration<double>(WallClock::now() - read_wall_begin).count();
+        compilation_wall_begin = WallClock::now();
+        compilation_cpu_begin = clock();
 
         // create associated independent set instance
         IndepSetInst *inst = setpack.create_indepset_instance();
@@ -183,8 +197,12 @@ int main(int argc, char *argv[]) {
     // --- TSP ---
     else if (problem_type == 3) {
         // Read instance
+        const auto read_wall_begin = WallClock::now();
+        const clock_t read_cpu_begin = clock();
         TSPInstance inst;
         inst.read(input_path.c_str());
+        instance_read_cpu_s = static_cast<double>(clock() - read_cpu_begin) / CLOCKS_PER_SEC;
+        instance_read_wall_s = std::chrono::duration<double>(WallClock::now() - read_wall_begin).count();
 
         // Construct MDD
         const WallClock::time_point compilation_tsp_wall_begin = WallClock::now();
@@ -289,12 +307,18 @@ int main(int argc, char *argv[]) {
         run_summary.total_num_in_arcs = mdd_total_num_in_arcs;
 
         enumeration_stats->num_solutions = pareto_frontier->get_num_sols();
-        enumeration_stats->cpu_compile_s = ((double)compilation_tsp) / CLOCKS_PER_SEC;
-        enumeration_stats->cpu_enumeration_s = ((double)pareto_tsp_cpu) / CLOCKS_PER_SEC;
-        enumeration_stats->cpu_total_s =
-            enumeration_stats->cpu_compile_s + enumeration_stats->cpu_enumeration_s;
-        enumeration_stats->wall_compile_s = compilation_tsp_wall_s;
-        enumeration_stats->wall_enumeration_s = pareto_tsp_wall_enumeration_s;
+        enumeration_stats->timing.cpu_read_s = instance_read_cpu_s;
+        enumeration_stats->timing.wall_read_s = instance_read_wall_s;
+        enumeration_stats->timing.cpu_compile_s = ((double)compilation_tsp) / CLOCKS_PER_SEC;
+        enumeration_stats->timing.cpu_enumeration_s = ((double)pareto_tsp_cpu) / CLOCKS_PER_SEC;
+        enumeration_stats->timing.cpu_total_s =
+            enumeration_stats->timing.cpu_read_s + enumeration_stats->timing.cpu_compile_s +
+            enumeration_stats->timing.cpu_enumeration_s;
+        enumeration_stats->timing.wall_compile_s = compilation_tsp_wall_s;
+        enumeration_stats->timing.wall_enumeration_s = pareto_tsp_wall_enumeration_s;
+        enumeration_stats->timing.wall_total_s = instance_read_wall_s + compilation_tsp_wall_s +
+            pareto_tsp_wall_enumeration_s;
+        enumeration_stats->timing.finalize(backend == BACKEND_GPU);
         enumeration_stats->cpu_mem_peak_bytes = get_cpu_peak_memory_bytes();
 
         print_and_save_run_summary(options, enumeration_stats, run_summary, pareto_frontier);
@@ -453,12 +477,18 @@ int main(int argc, char *argv[]) {
     run_summary.total_num_in_arcs = total_num_in_arcs;
 
     enumeration_stats->num_solutions = pareto_frontier->get_num_sols();
-    enumeration_stats->cpu_compile_s = ((double)compilation_cpu_elapsed) / CLOCKS_PER_SEC;
-    enumeration_stats->cpu_enumeration_s = ((double)pareto_cpu_elapsed) / CLOCKS_PER_SEC;
-    enumeration_stats->cpu_total_s =
-        enumeration_stats->cpu_compile_s + enumeration_stats->cpu_enumeration_s;
-    enumeration_stats->wall_compile_s = compilation_wall_s;
-    enumeration_stats->wall_enumeration_s = pareto_wall_enumeration_s;
+    enumeration_stats->timing.cpu_read_s = instance_read_cpu_s;
+    enumeration_stats->timing.wall_read_s = instance_read_wall_s;
+    enumeration_stats->timing.cpu_compile_s = ((double)compilation_cpu_elapsed) / CLOCKS_PER_SEC;
+    enumeration_stats->timing.cpu_enumeration_s = ((double)pareto_cpu_elapsed) / CLOCKS_PER_SEC;
+    enumeration_stats->timing.cpu_total_s =
+        enumeration_stats->timing.cpu_read_s + enumeration_stats->timing.cpu_compile_s +
+        enumeration_stats->timing.cpu_enumeration_s;
+    enumeration_stats->timing.wall_compile_s = compilation_wall_s;
+    enumeration_stats->timing.wall_enumeration_s = pareto_wall_enumeration_s;
+    enumeration_stats->timing.wall_total_s = instance_read_wall_s + compilation_wall_s +
+        pareto_wall_enumeration_s;
+    enumeration_stats->timing.finalize(backend == BACKEND_GPU);
     enumeration_stats->cpu_mem_peak_bytes = get_cpu_peak_memory_bytes();
 
     print_and_save_run_summary(options, enumeration_stats, run_summary, pareto_frontier);

@@ -55,26 +55,32 @@ bool coupled_cuda_available(std::string *reason) { return cuda_enumeration_avail
 ParetoFrontier *topdown_cuda_enumerate(BDD *bdd, bool maximization, const int problem_type,
                                        const int state_dominance, EnumerationStats *stats,
                                        std::string *reason, long long gpu_batch_size) {
+    ScopedWallTimer setup_timer(stats != NULL ? &stats->timing.wall_gpu_setup_s : NULL);
     if (!prepare_cuda_device(reason)) {
         return NULL;
     }
+    setup_timer.stop();
     return enumerate_bdd_topdown(bdd, maximization, problem_type, state_dominance, stats, reason,
                                  gpu_batch_size);
 }
 
 ParetoFrontier *topdown_mdd_cuda_enumerate(MDD *mdd, EnumerationStats *stats, std::string *reason,
                                            long long gpu_batch_size) {
+    ScopedWallTimer setup_timer(stats != NULL ? &stats->timing.wall_gpu_setup_s : NULL);
     if (!prepare_cuda_device(reason)) {
         return NULL;
     }
+    setup_timer.stop();
     return enumerate_mdd_topdown(mdd, stats, reason, gpu_batch_size);
 }
 
 ParetoFrontier *coupled_cuda_enumerate(MDD *mdd, EnumerationStats *stats, std::string *reason,
                                        long long gpu_batch_size, long long gpu_max_prod) {
+    ScopedWallTimer setup_timer(stats != NULL ? &stats->timing.wall_gpu_setup_s : NULL);
     if (!prepare_cuda_device(reason)) {
         return NULL;
     }
+    setup_timer.stop();
     return enumerate_mdd_coupled(mdd, stats, reason, gpu_batch_size, gpu_max_prod);
 }
 
@@ -83,7 +89,7 @@ ParetoFrontier *coupled_cuda_enumerate(MDD *mdd, EnumerationStats *stats, std::s
 // ----------------------------------------------------------
 
 void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bottom_up,
-                     bool pack_heuristic) {
+                     bool pack_heuristic, EnumerationStats *stats) {
     const int num_layers = mdd->num_layers;
     packed.resize(num_layers);
     for (int l = 0; l < num_layers; ++l) {
@@ -110,9 +116,18 @@ void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bo
                 }
             }
             packed[l].td_num_edges = num_edges;
-            packed[l].td_in_edge_offsets = h_off;
-            packed[l].td_edge_src = h_src;
-            packed[l].td_edge_weights = h_wt;
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].td_in_edge_offsets = h_off;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].td_edge_src = h_src;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].td_edge_weights = h_wt;
+            }
         } else {
             packed[l].td_num_edges = 0;
         }
@@ -137,9 +152,18 @@ void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bo
                 }
             }
             packed[l].bu_num_edges = num_edges;
-            packed[l].bu_in_edge_offsets = h_off;
-            packed[l].bu_edge_src = h_src;
-            packed[l].bu_edge_weights = h_wt;
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].bu_in_edge_offsets = h_off;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].bu_edge_src = h_src;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].bu_edge_weights = h_wt;
+            }
         } else {
             packed[l].bu_num_edges = 0;
         }
@@ -151,8 +175,14 @@ void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bo
                 h_out[d] = mdd->layers[l][d]->out_arcs_list.size();
                 h_in[d] = mdd->layers[l][d]->in_arcs_list.size();
             }
-            packed[l].out_arc_counts = h_out;
-            packed[l].in_arc_counts = h_in;
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].out_arc_counts = h_out;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].in_arc_counts = h_in;
+            }
         }
     }
 }
@@ -163,6 +193,8 @@ void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bo
 
 ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::string *reason,
                                       long long gpu_batch_size) {
+    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+                            stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
     if (mdd == NULL) {
         set_reason(reason, "MDD is NULL");
         return NULL;
@@ -187,9 +219,9 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
     // 1. Pack top-down layers
     const auto pack_begin = std::chrono::steady_clock::now();
     std::vector<PackedMDDLayer> packed;
-    pack_mdd_layers(mdd, packed, false, false);
+    pack_mdd_layers(mdd, packed, false, false, stats);
     if (stats != NULL) {
-        stats->wall_pack_transfer_s += std::chrono::duration_cast<std::chrono::duration<double>>(
+        stats->timing.wall_pack_transfer_s += std::chrono::duration_cast<std::chrono::duration<double>>(
                                            std::chrono::steady_clock::now() - pack_begin)
                                            .count();
         if (!sample_gpu_memory_peak(reason, gpu_mem_baseline_used_bytes, &gpu_mem_peak_used_bytes,
@@ -197,6 +229,7 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
             return NULL;
     }
 
+    ScopedWallTimer init_timer(stats != NULL ? &stats->timing.wall_frontier_init_s : NULL);
     // 2. Initialize frontier at root
     const int root_nodes = packed[0].num_nodes;
     const int root_idx = mdd->get_root()->index;
@@ -209,6 +242,8 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
     d_td_offsets[root_nodes] = 1;
     thrust::device_vector<ObjType> d_td_points(NOBJS, 0); // single point (0,0...)
 
+    init_timer.stop();
+
     // 3. Expand layer by layer
     for (int l = 1; l < num_layers; ++l) {
         thrust::device_vector<int> next_sizes, next_offsets;
@@ -218,22 +253,16 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
         double layer_candidates_std = 0.0;
         double layer_survivors_std = 0.0;
 
-        ScopedCudaEventTimer layer_expand_timer("cudaEventCreate/expand_layer_frontiers", reason);
-        if (!layer_expand_timer.ok()) {
-            return NULL;
-        }
+        ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
         if (!topdown_expand_mdd_layer(
                 packed[l], d_td_offsets, d_td_points, next_sizes, next_offsets, next_points, reason,
                 gpu_batch_size, &layer_candidates, &layer_survivors, &layer_candidates_std,
                 &layer_survivors_std, stats != NULL ? &gpu_mem_baseline_used_bytes : NULL,
                 stats != NULL ? &gpu_mem_peak_used_bytes : NULL,
-                stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL)) {
+                stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL, &timer)) {
             return NULL;
         }
-        if (!layer_expand_timer.finish_and_add(stats != NULL ? &stats->kernel_expand_td_s : NULL,
-                                               "cudaEventElapsedTime/expand_layer_frontiers")) {
-            return NULL;
-        }
+        propagation_timer.stop();
         if (stats != NULL) {
             stats->work_candidates_total += layer_candidates;
             stats->work_candidates_peak = std::max(stats->work_candidates_peak, layer_candidates);
@@ -252,6 +281,7 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
         d_td_points.swap(next_points);
     }
 
+    ScopedWallTimer result_timer(stats != NULL ? &stats->timing.wall_result_transfer_s : NULL);
     // 4. Extract points from terminal node
     const int term_idx = mdd->get_terminal()->index;
     const int term_nodes = packed[num_layers - 1].num_nodes;
@@ -274,6 +304,7 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
                   frontier->sols.begin());
     }
 
+    result_timer.stop();
     if (reason != NULL)
         reason->clear();
     if (stats != NULL) {
@@ -283,7 +314,6 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
         }
         stats->gpu_mem_peak_used_bytes = gpu_mem_peak_used_bytes;
         stats->gpu_mem_peak_reserved_bytes = gpu_mem_peak_reserved_bytes;
-        stats->kernel_total_s = stats->kernel_expand_td_s + stats->kernel_dominance_s;
     }
     return frontier;
 }
@@ -294,6 +324,8 @@ ParetoFrontier *enumerate_mdd_topdown(MDD *mdd, EnumerationStats *stats, std::st
 
 ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::string *reason,
                                       long long gpu_batch_size, long long gpu_max_prod) {
+    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+                            stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
     if (mdd == NULL) {
         set_reason(reason, "MDD is NULL");
         return NULL;
@@ -312,13 +344,14 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
     // 1. Pack all MDD layers into flat GPU arrays
     const auto pack_begin = std::chrono::steady_clock::now();
     std::vector<PackedMDDLayer> packed;
-    pack_mdd_layers(mdd, packed, true, true);
+    pack_mdd_layers(mdd, packed, true, true, stats);
     if (stats != NULL) {
-        stats->wall_pack_transfer_s += std::chrono::duration_cast<std::chrono::duration<double>>(
+        stats->timing.wall_pack_transfer_s += std::chrono::duration_cast<std::chrono::duration<double>>(
                                            std::chrono::steady_clock::now() - pack_begin)
                                            .count();
     }
 
+    ScopedWallTimer init_timer(stats != NULL ? &stats->timing.wall_frontier_init_s : NULL);
     // 2. Initialize top-down and bottom-up frontiers
     const int root_nodes = packed[0].num_nodes;
     const int root_idx = mdd->get_root()->index;
@@ -343,17 +376,16 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
     d_bu_offsets[term_nodes] = 1;
     thrust::device_vector<ObjType> d_bu_points(NOBJS, 0);
 
+    init_timer.stop();
+
     // 3. Dynamic layer selection loop (all data stays on GPU)
     int layer_td = 0;
     int layer_bu = num_layers - 1;
     int topdown_score = 0;
     int bottomup_score = 0;
 
-    double total_td_time = 0.0, total_bu_time = 0.0;
-    int td_iters = 0, bu_iters = 0;
 
     while (layer_td != layer_bu) {
-        clock_t t0 = clock();
         if (topdown_score <= bottomup_score) {
             // Expand top-down
             ++layer_td;
@@ -363,16 +395,14 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
             long long layer_candidates = 0;
             long long layer_survivors = 0;
 
+            ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
             if (!topdown_expand_mdd_layer(packed[layer_td], d_td_offsets, d_td_points, next_sizes,
                                           next_offsets, next_points, reason, gpu_batch_size,
                                           &layer_candidates, &layer_survivors, NULL, NULL, NULL,
-                                          NULL, NULL)) {
+                                          NULL, NULL, &timer)) {
                 return NULL;
             }
-            clock_t t1 = clock();
-            double td_elapsed = (double)(t1 - t0) / CLOCKS_PER_SEC;
-            total_td_time += td_elapsed;
-            ++td_iters;
+            propagation_timer.stop();
             if (stats != NULL) {
                 stats->work_candidates_total += layer_candidates;
                 stats->work_candidates_peak =
@@ -387,8 +417,11 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
             d_td_points.swap(next_points);
 
             // Compute layer value on GPU
-            topdown_score =
+            {
+                ScopedWallTimer score_timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                topdown_score =
                 compute_expansion_score(d_td_offsets, packed[layer_td].out_arc_counts, num_nodes);
+            }
         } else {
             // Expand bottom-up
             --layer_bu;
@@ -398,16 +431,14 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
             long long layer_candidates = 0;
             long long layer_survivors = 0;
 
+            ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_bu_s : NULL);
             if (!bottomup_expand_mdd_layer(packed[layer_bu], d_bu_offsets, d_bu_points, next_sizes,
                                            next_offsets, next_points, reason, gpu_batch_size,
                                            &layer_candidates, &layer_survivors, NULL, NULL, NULL,
-                                           NULL, NULL)) {
+                                           NULL, NULL, &timer)) {
                 return NULL;
             }
-            clock_t t1 = clock();
-            double bu_elapsed = (double)(t1 - t0) / CLOCKS_PER_SEC;
-            total_bu_time += bu_elapsed;
-            ++bu_iters;
+            propagation_timer.stop();
             if (stats != NULL) {
                 stats->work_candidates_total += layer_candidates;
                 stats->work_candidates_peak =
@@ -422,8 +453,11 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
             d_bu_points.swap(next_points);
 
             // Compute layer value on GPU (with 1.5x multiplier)
-            bottomup_score = 1.5 * compute_expansion_score(
+            {
+                ScopedWallTimer score_timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                bottomup_score = 1.5 * compute_expansion_score(
                                        d_bu_offsets, packed[layer_bu].in_arc_counts, num_nodes);
+            }
         }
     }
 
@@ -512,13 +546,31 @@ void pack_bdd_layers(BDD *bdd, std::vector<PackedBDDLayer> &packed, bool pack_bo
             }
 
             packed[l].td_num_edges = num_edges;
-            packed[l].td_in_edge_offsets = h_in_offsets;
-            packed[l].td_edge_src = h_edge_src;
-            packed[l].td_edge_weights = h_edge_weights;
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].td_in_edge_offsets = h_in_offsets;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].td_edge_src = h_edge_src;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].td_edge_weights = h_edge_weights;
+            }
             if (pack_knapsack_meta) {
-                packed[l].min_weight = h_min_weight;
-                packed[l].single_parent_id = h_parent_id;
-                packed[l].single_parent_arc = h_parent_arc;
+                {
+                    ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                    packed[l].min_weight = h_min_weight;
+                }
+                {
+                    ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                    packed[l].single_parent_id = h_parent_id;
+                }
+                {
+                    ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                    packed[l].single_parent_arc = h_parent_arc;
+                }
             }
         } else {
             packed[l].td_num_edges = 0;
@@ -560,9 +612,18 @@ void pack_bdd_layers(BDD *bdd, std::vector<PackedBDDLayer> &packed, bool pack_bo
             }
 
             packed[l].bu_num_edges = num_edges;
-            packed[l].bu_in_edge_offsets = h_bu_offsets;
-            packed[l].bu_edge_src = h_edge_src;
-            packed[l].bu_edge_weights = h_edge_weights;
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].bu_in_edge_offsets = h_bu_offsets;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].bu_edge_src = h_edge_src;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].bu_edge_weights = h_edge_weights;
+            }
         } else {
             packed[l].bu_num_edges = 0;
         }
@@ -580,13 +641,19 @@ void pack_bdd_layers(BDD *bdd, std::vector<PackedBDDLayer> &packed, bool pack_bo
                 h_out[d] = out_cnt;
                 h_in[d] = node->prev[0].size() + node->prev[1].size();
             }
-            packed[l].out_arc_counts = h_out;
-            packed[l].in_arc_counts = h_in;
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].out_arc_counts = h_out;
+            }
+            {
+                ScopedWallTimer upload_timer(stats != NULL ? &stats->timing.wall_initial_upload_s : NULL);
+                packed[l].in_arc_counts = h_in;
+            }
         }
     }
 
     if (stats != NULL) {
-        stats->wall_pack_transfer_s += std::chrono::duration_cast<std::chrono::duration<double>>(
+        stats->timing.wall_pack_transfer_s += std::chrono::duration_cast<std::chrono::duration<double>>(
                                            std::chrono::steady_clock::now() - pack_begin)
                                            .count();
     }
@@ -596,9 +663,13 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
                                            const int state_dominance, EnumerationStats *stats,
                                            std::string *reason, long long gpu_batch_size,
                                            long long gpu_max_prod) {
+    CudaTimingContext timer(stats != NULL ? &stats->timing.propagation_device : NULL, reason,
+                            stats != NULL ? &stats->timing.wall_propagation_prepare_s : NULL);
+    ScopedWallTimer setup_timer(stats != NULL ? &stats->timing.wall_gpu_setup_s : NULL);
     if (!prepare_cuda_device(reason)) {
         return NULL;
     }
+    setup_timer.stop();
     if (bdd == NULL) {
         set_reason(reason, "BDD is NULL");
         return NULL;
@@ -617,6 +688,7 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
     std::vector<PackedBDDLayer> packed;
     pack_bdd_layers(bdd, packed, true, true, problem_type, state_dominance, maximization, stats);
 
+    ScopedWallTimer init_timer(stats != NULL ? &stats->timing.wall_frontier_init_s : NULL);
     // 2. Initialize top-down and bottom-up frontiers
     const int root_nodes = packed[0].num_nodes;
     const int root_idx = bdd->get_root()->index;
@@ -641,14 +713,14 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
     d_bu_offsets[term_nodes] = 1;
     thrust::device_vector<ObjType> d_bu_points(NOBJS, 0);
 
+    init_timer.stop();
+
     // 3. Dynamic layer selection loop (all data stays on GPU)
     int layer_td = 0;
     int layer_bu = num_layers - 1;
     int topdown_score = 0;
     int bottomup_score = 0;
 
-    double total_td_time = 0.0, total_bu_time = 0.0;
-    int td_iters = 0, bu_iters = 0;
 
     long long gpu_mem_baseline_used_bytes = 0;
     long long gpu_mem_peak_used_bytes = 0;
@@ -659,7 +731,6 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
     }
 
     while (layer_td != layer_bu) {
-        clock_t t0 = clock();
         if (topdown_score <= bottomup_score) {
             // Expand top-down
             ++layer_td;
@@ -669,18 +740,16 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
             long long layer_candidates = 0;
             long long layer_survivors = 0;
 
+            ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
             if (!topdown_expand_bdd_layer(packed[layer_td], d_td_offsets, d_td_points, next_sizes,
                                           next_offsets, next_points, reason, gpu_batch_size,
                                           &layer_candidates, &layer_survivors, NULL, NULL,
                                           stats != NULL ? &gpu_mem_baseline_used_bytes : NULL,
                                           stats != NULL ? &gpu_mem_peak_used_bytes : NULL,
-                                          stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL)) {
+                                          stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL, &timer)) {
                 return NULL;
             }
-            clock_t t1 = clock();
-            double td_elapsed = (double)(t1 - t0) / CLOCKS_PER_SEC;
-            total_td_time += td_elapsed;
-            ++td_iters;
+            propagation_timer.stop();
             if (stats != NULL) {
                 stats->work_candidates_total += layer_candidates;
                 stats->work_candidates_peak =
@@ -695,8 +764,11 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
             d_td_points.swap(next_points);
 
             // Compute layer value on GPU
-            topdown_score =
+            {
+                ScopedWallTimer score_timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                topdown_score =
                 compute_expansion_score(d_td_offsets, packed[layer_td].out_arc_counts, num_nodes);
+            }
         } else {
             // Expand bottom-up
             --layer_bu;
@@ -706,18 +778,16 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
             long long layer_candidates = 0;
             long long layer_survivors = 0;
 
+            ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_bu_s : NULL);
             if (!bottomup_expand_bdd_layer(packed[layer_bu], d_bu_offsets, d_bu_points, next_sizes,
                                            next_offsets, next_points, reason, gpu_batch_size,
                                            &layer_candidates, &layer_survivors, NULL, NULL,
                                            stats != NULL ? &gpu_mem_baseline_used_bytes : NULL,
                                            stats != NULL ? &gpu_mem_peak_used_bytes : NULL,
-                                           stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL)) {
+                                           stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL, &timer)) {
                 return NULL;
             }
-            clock_t t1 = clock();
-            double bu_elapsed = (double)(t1 - t0) / CLOCKS_PER_SEC;
-            total_bu_time += bu_elapsed;
-            ++bu_iters;
+            propagation_timer.stop();
             if (stats != NULL) {
                 stats->work_candidates_total += layer_candidates;
                 stats->work_candidates_peak =
@@ -732,8 +802,11 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
             d_bu_points.swap(next_points);
 
             // Compute layer value on GPU (with 1.5x multiplier)
-            bottomup_score = 1.5 * compute_expansion_score(
+            {
+                ScopedWallTimer score_timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
+                bottomup_score = 1.5 * compute_expansion_score(
                                        d_bu_offsets, packed[layer_bu].in_arc_counts, num_nodes);
+            }
         }
     }
 
