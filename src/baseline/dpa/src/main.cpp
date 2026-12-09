@@ -114,7 +114,9 @@ int main(int argc, char** argv) {
 		augmented = true;
 
 
+	RuntimeStopwatch initializationTimer;
 	DefiningPoint df = DefiningPoint(verbose);
+	initializationTimer.AddTo(df.timing.initialization);
 	try {
 		// input
 		df.ImportProblemSpecification(fileName);
