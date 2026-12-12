@@ -6,18 +6,18 @@ from pathlib import Path
 
 # Farm configurations
 FARMS = {
-    "coup":        {"runner": "baseline-dd", "backend": "cpu", "workers": 1,  "forced_method": 3, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "net-coup":        {"runner": "baseline-dd", "backend": "cpu", "workers": 1,  "forced_method": 3, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
     "dpa":         {"runner": "baseline-dpa", "backend": "cpu", "workers": 1,  "forced_method": None, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True, "modes": ["", "-a"]},
-    "cpu-coup":    {"backend": "cpu", "workers": 1,  "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "cpu-coup-4":  {"backend": "cpu", "workers": 4,  "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "cpu-coup-8":  {"backend": "cpu", "workers": 8,  "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "cpu-coup-16": {"backend": "cpu", "workers": 16, "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "cpu-td":      {"backend": "cpu", "workers": 1,  "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "cpu-td-4":    {"backend": "cpu", "workers": 4,  "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "cpu-td-8":    {"backend": "cpu", "workers": 8,  "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "cpu-td-16":   {"backend": "cpu", "workers": 16, "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
-    "gpu-coup":    {"backend": "gpu", "workers": 1,  "forced_method": 3, "max_knapsack": None, "max_setpacking": None, "skip_setpacking_175": False},
-    "gpu-td":      {"backend": "gpu", "workers": 1,  "forced_method": 1, "max_knapsack": None, "max_setpacking": None, "skip_setpacking_175": False},
+    "pmddc-coup-1":    {"backend": "cpu", "workers": 1,  "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddc-coup-4":  {"backend": "cpu", "workers": 4,  "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddc-coup-8":  {"backend": "cpu", "workers": 8,  "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddc-coup-16": {"backend": "cpu", "workers": 16, "forced_method": 0, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddc-td-1":      {"backend": "cpu", "workers": 1,  "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddc-td-4":    {"backend": "cpu", "workers": 4,  "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddc-td-8":    {"backend": "cpu", "workers": 8,  "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddc-td-16":   {"backend": "cpu", "workers": 16, "forced_method": 1, "max_knapsack": 70,  "max_setpacking": 225,  "skip_setpacking_175": True},
+    "pmddg-coup":    {"backend": "gpu", "workers": 1,  "forced_method": 3, "max_knapsack": None, "max_setpacking": None, "skip_setpacking_175": False},
+    "pmddg-td":      {"backend": "gpu", "workers": 1,  "forced_method": 1, "max_knapsack": None, "max_setpacking": None, "skip_setpacking_175": False},
 }
 
 KNAPSACK_CASES = {

@@ -21,12 +21,12 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 DEFAULT_FARMS = [
     "dpa",
-    "coup",
-    "cpu-coup-4",
-    "cpu-coup-8",
-    "cpu-coup-16",
-    "gpu-td",
-    "gpu-coup",
+    "net-coup",
+    "pmddc-coup-4",
+    "pmddc-coup-8",
+    "pmddc-coup-16",
+    "pmddg-td",
+    "pmddg-coup",
 ]
 
 CSV_HEADER = [
@@ -66,7 +66,7 @@ TIME_LIMIT_S = 3600.0
 PAR2_PENALTY_S = 2.0 * TIME_LIMIT_S
 
 RUN_DIR_RE = re.compile(r"^RUN(\d+)$")
-FARM_RE = re.compile(r"^(cpu|gpu)-(coup|td)(?:-(\d+))?$", re.IGNORECASE)
+FARM_RE = re.compile(r"^pmdd(c|g)-(coup|td)(?:-(\d+))?$", re.IGNORECASE)
 METHOD_LABEL_RE = re.compile(r"^(Coup|TD)-(CPU|GPU)(?:-(\d+))?$")
 
 KP_CLASSIC_RE = re.compile(r"^KP_p-(\d+)_n-(\d+)_ins-\d+$")
@@ -185,10 +185,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--speedup-baseline",
-        default="coup",
+        default="net-coup",
         help=(
             "Baseline farm or method label for speed-up ratios "
-            "(default: coup)."
+            "(default: net-coup)."
         ),
     )
     args = parser.parse_args()
@@ -273,7 +273,7 @@ def method_from_farm_and_tokens(farm: str, tokens: List[str]) -> Tuple[Optional[
     """Return (method_label, skip_silently)."""
     if farm == "dpa":
         return ("DPA-A" if "-a" in tokens else "DPA-TS"), False
-    if farm == "coup":
+    if farm == "net-coup":
         return "Coup", False
 
     match = FARM_RE.match(farm)
@@ -281,7 +281,7 @@ def method_from_farm_and_tokens(farm: str, tokens: List[str]) -> Tuple[Optional[
         warn(f"Unsupported farm naming convention: {farm}")
         return None, False
 
-    device = match.group(1).lower()
+    device = "cpu" if match.group(1).lower() == "c" else "gpu"
     enum_name_raw = match.group(2).lower()
     threads_raw = match.group(3)
 
@@ -1023,7 +1023,7 @@ def main() -> int:
                 aggregates=aggregates,
             )
             continue
-        if farm == "coup":
+        if farm == "net-coup":
             aggregate_coup_runs(
                 farm=farm,
                 cc_farm_dir=args.cc_root / farm,
