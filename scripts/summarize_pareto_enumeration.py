@@ -15,7 +15,7 @@ import math
 import re
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -60,6 +60,11 @@ ALLOWED_CASES_BY_PROBLEM: Dict[str, set[Tuple[int, int]]] = {
     },
 }
 
+# One-hour wall-clock time limit used for every run (see paper Sec. Experiments).
+TIME_LIMIT_S = 3600.0
+# PAR2: failed (OOM/timeout) instances are penalized at 2x the time limit.
+PAR2_PENALTY_S = 2.0 * TIME_LIMIT_S
+
 RUN_DIR_RE = re.compile(r"^RUN(\d+)$")
 FARM_RE = re.compile(r"^(cpu|gpu)-(coup|td)(?:-(\d+))?$", re.IGNORECASE)
 METHOD_LABEL_RE = re.compile(r"^(Coup|TD)-(CPU|GPU)(?:-(\d+))?$")
@@ -69,6 +74,7 @@ KP_ALT_RE = re.compile(r"^knapsack-(\d+)-(\d+)-\d+-\d+$")
 BP_RE = re.compile(r"^bp-(\d+)-\d+-(\d+)-\d+-\d+$")
 TSP_RE = re.compile(r"^tsp-nobj(\d+)-ncities(\d+)-seed\d+$")
 DPA_RUNTIME_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]*)?|\.[0-9]+)\s+seconds\s*$")
+DPA_SOLUTIONS_RE = re.compile(r"^\s*(\d+)\s+Solutions found\s*$")
 CPU_OOM_RE = re.compile(r"std::bad_alloc|cannot allocate memory|out of memory|oom", re.IGNORECASE)
 GPU_OOM_RE = re.compile(
     r"cudaErrorMemoryAllocation|CUDA_ERROR_OUT_OF_MEMORY|CUBLAS_STATUS_ALLOC_FAILED|"
@@ -93,11 +99,39 @@ class Aggregate:
     enum_wall_sum: float = 0.0
     memory_out_count: int = 0
     timeout_count: int = 0
+    # instance_id -> total wall time, for solved runs only.
+    instance_times: Dict[str, float] = field(default_factory=dict)
+    num_solutions_sum: int = 0
+    num_solutions_count: int = 0
 
-    def add(self, total_wall_s: float, enum_wall_s: float) -> None:
+    def add(
+        self,
+        instance_id: str,
+        total_wall_s: float,
+        enum_wall_s: float,
+        num_solutions: Optional[int] = None,
+    ) -> None:
         self.count += 1
         self.total_wall_sum += total_wall_s
         self.enum_wall_sum += enum_wall_s
+        if instance_id in self.instance_times:
+            warn(f"Duplicate successful run for instance {instance_id}; using the last value")
+        self.instance_times[instance_id] = total_wall_s
+        if num_solutions is not None:
+            self.num_solutions_sum += num_solutions
+            self.num_solutions_count += 1
+
+    def par2(self) -> Optional[float]:
+        total = self.count + self.memory_out_count + self.timeout_count
+        if total <= 0:
+            return None
+        failures = self.memory_out_count + self.timeout_count
+        return (self.total_wall_sum + failures * PAR2_PENALTY_S) / total
+
+    def avg_num_solutions(self) -> Optional[float]:
+        if self.num_solutions_count <= 0:
+            return None
+        return self.num_solutions_sum / self.num_solutions_count
 
 
 def warn(msg: str) -> None:
@@ -198,10 +232,16 @@ def normalize_speedup_baseline(baseline: str) -> str:
     return baseline
 
 
-def parse_problem_n_k(instance_path: str) -> Optional[Tuple[str, int, int]]:
+def parse_instance_id(instance_path: str) -> str:
+    """Instance identifier shared across methods, e.g. DPA's same-stem '-dpa' .lp files."""
     stem = Path(instance_path).stem
     if stem.endswith("-dpa"):
         stem = stem[:-4]
+    return stem
+
+
+def parse_problem_n_k(instance_path: str) -> Optional[Tuple[str, int, int]]:
+    stem = parse_instance_id(instance_path)
 
     match = KP_CLASSIC_RE.match(stem)
     if match:
@@ -266,14 +306,15 @@ def method_from_farm_and_tokens(farm: str, tokens: List[str]) -> Tuple[Optional[
 
 def parse_table_for_farm(
     farm: str, table_path: Path
-) -> Tuple[Dict[int, RowKey], List[RowKey], set[int]]:
+) -> Tuple[Dict[int, RowKey], Dict[int, str], List[RowKey], set[int]]:
     run_to_key: Dict[int, RowKey] = {}
+    run_to_instance: Dict[int, str] = {}
     expected: List[RowKey] = []
     skipped_run_ids: set[int] = set()
 
     if not table_path.is_file():
         warn(f"Missing table file for farm {farm}: {table_path}")
-        return run_to_key, expected, skipped_run_ids
+        return run_to_key, run_to_instance, expected, skipped_run_ids
 
     with table_path.open("r", encoding="utf-8") as handle:
         for line_num, raw_line in enumerate(handle, start=1):
@@ -317,9 +358,10 @@ def parse_table_for_farm(
             problem, n, k = parsed
             key = RowKey(problem=problem, n=n, k=k, method=method)
             run_to_key[run_id] = key
+            run_to_instance[run_id] = parse_instance_id(instance_path)
             expected.append(key)
 
-    return run_to_key, expected, skipped_run_ids
+    return run_to_key, run_to_instance, expected, skipped_run_ids
 
 
 def first_nonempty_jsonl_record(path: Path) -> Optional[dict]:
@@ -360,8 +402,12 @@ def classify_failure(case_stderr: str, case_stdout: str, is_gpu_case: bool) -> s
 
 
 def scan_output_runs(
-    farm: str, output_farm_dir: Path, run_to_key: Dict[int, RowKey], skipped_run_ids: set[int]
-) -> Iterable[Tuple[RowKey, Optional[dict], str, str, str, bool]]:
+    farm: str,
+    output_farm_dir: Path,
+    run_to_key: Dict[int, RowKey],
+    run_to_instance: Dict[int, str],
+    skipped_run_ids: set[int],
+) -> Iterable[Tuple[RowKey, str, Optional[dict], str, str, str, bool]]:
     if not output_farm_dir.is_dir():
         warn(f"Missing outputs directory for farm {farm}: {output_farm_dir}")
     else:
@@ -398,10 +444,13 @@ def scan_output_runs(
 
         case_stderr = read_text_if_exists(run_dir / "case.stderr")
         case_stdout = read_text_if_exists(run_dir / "case.stdout")
-        yield key, record, run_name, case_stderr, case_stdout, has_frontier
+        instance_id = run_to_instance.get(run_id, run_name)
+        yield key, instance_id, record, run_name, case_stderr, case_stdout, has_frontier
 
 
-def extract_metrics_for_key(key: RowKey, record: dict, farm: str, run_hint: str) -> Optional[Tuple[float, float]]:
+def extract_metrics_for_key(
+    key: RowKey, record: dict, farm: str, run_hint: str
+) -> Optional[Tuple[float, float, int]]:
     status = record.get("status", {}).get("status_state")
     if status != "ok":
         warn(f"Skipping non-ok stats ({status}) for {farm}/{run_hint}")
@@ -409,14 +458,13 @@ def extract_metrics_for_key(key: RowKey, record: dict, farm: str, run_hint: str)
 
     try:
         wall = record["timing"]["wall"]
-        # Older records omit read time (BDD included it in compilation).
-        total_wall_s = (float(wall.get("wall_read_s", 0.0)) +
-                        float(wall["wall_compile_s"]) + float(wall["wall_enumeration_s"]))
+        total_wall_s = float(wall["wall_compile_s"]) + float(wall["wall_enumeration_s"])
         enum_wall_s = float(wall["wall_enumeration_s"])
+        num_solutions = int(record["outputs"]["num_solutions"])
     except (KeyError, TypeError, ValueError) as exc:
         warn(f"Malformed stats payload for {farm}/{run_hint}: {exc}")
         return None
-    return total_wall_s, enum_wall_s
+    return total_wall_s, enum_wall_s, num_solutions
 
 
 def read_statuses(status_path: Path, farm_label: str) -> Dict[int, int]:
@@ -460,7 +508,7 @@ def read_dpa_statuses(status_path: Path) -> Dict[int, int]:
     return read_statuses(status_path, "DPA")
 
 
-def extract_dpa_runtime_s(run_dir: Path) -> Optional[float]:
+def extract_dpa_result(run_dir: Path) -> Optional[Tuple[float, int]]:
     if not run_dir.is_dir():
         warn(f"Missing DPA run directory: {run_dir}")
         return None
@@ -478,16 +526,31 @@ def extract_dpa_runtime_s(run_dir: Path) -> Optional[float]:
         warn(f"Failed to read DPA solution file {sol_files[0]}: {exc}")
         return None
 
+    runtime_s: Optional[float] = None
+    num_solutions: Optional[int] = None
     for line in reversed(lines):
-        match = DPA_RUNTIME_RE.match(line)
-        if match:
-            return float(match.group(1))
+        if runtime_s is None:
+            match = DPA_RUNTIME_RE.match(line)
+            if match:
+                runtime_s = float(match.group(1))
+                continue
+        if num_solutions is None:
+            match = DPA_SOLUTIONS_RE.match(line)
+            if match:
+                num_solutions = int(match.group(1))
+        if runtime_s is not None and num_solutions is not None:
+            break
 
-    warn(f"Missing DPA runtime line in {sol_files[0]}")
-    return None
+    if runtime_s is None:
+        warn(f"Missing DPA runtime line in {sol_files[0]}")
+        return None
+    if num_solutions is None:
+        warn(f"Missing DPA solutions-found line in {sol_files[0]}")
+        return None
+    return runtime_s, num_solutions
 
 
-def extract_coup_runtime_s(run_dir: Path) -> Optional[float]:
+def extract_coup_result(run_dir: Path) -> Optional[Tuple[float, int]]:
     stdout_path = run_dir / "case.stdout"
     if not stdout_path.is_file():
         warn(f"Missing Coup stdout file: {stdout_path}")
@@ -504,10 +567,12 @@ def extract_coup_runtime_s(run_dir: Path) -> Optional[float]:
         return None
 
     try:
-        return float(lines[1].strip())
+        num_solutions = int(lines[0].strip())
+        runtime_s = float(lines[1].strip())
     except ValueError:
-        warn(f"Malformed Coup runtime line in {stdout_path}: {lines[1]}")
+        warn(f"Malformed Coup output in {stdout_path}: {lines[:2]}")
         return None
+    return runtime_s, num_solutions
 
 
 def aggregate_dpa_runs(
@@ -515,6 +580,7 @@ def aggregate_dpa_runs(
     cc_farm_dir: Path,
     output_farm_dir: Path,
     run_to_key: Dict[int, RowKey],
+    run_to_instance: Dict[int, str],
     aggregates: Dict[RowKey, Aggregate],
 ) -> None:
     statuses = read_dpa_statuses(cc_farm_dir / "STATUSES" / "status._")
@@ -524,12 +590,14 @@ def aggregate_dpa_runs(
         run_hint = f"RUN{run_id}:{key.problem}-{key.n}-{key.k}-{key.method}"
 
         if status_code == 0:
-            runtime_s = extract_dpa_runtime_s(output_farm_dir / f"RUN{run_id}")
-            if runtime_s is None:
+            result = extract_dpa_result(output_farm_dir / f"RUN{run_id}")
+            if result is None:
                 warn(f"DPA success status but usable runtime is unavailable for {farm}/{run_hint}")
                 aggregates[key].timeout_count += 1
             else:
-                aggregates[key].add(runtime_s, runtime_s)
+                runtime_s, num_solutions = result
+                instance_id = run_to_instance.get(run_id, run_hint)
+                aggregates[key].add(instance_id, runtime_s, runtime_s, num_solutions)
         elif status_code == 90:
             aggregates[key].memory_out_count += 1
         elif status_code == 91:
@@ -544,6 +612,7 @@ def aggregate_coup_runs(
     cc_farm_dir: Path,
     output_farm_dir: Path,
     run_to_key: Dict[int, RowKey],
+    run_to_instance: Dict[int, str],
     aggregates: Dict[RowKey, Aggregate],
 ) -> None:
     statuses = read_statuses(cc_farm_dir / "STATUSES" / "status._", "Coup")
@@ -553,12 +622,14 @@ def aggregate_coup_runs(
         run_hint = f"RUN{run_id}:{key.problem}-{key.n}-{key.k}-{key.method}"
 
         if status_code == 0:
-            runtime_s = extract_coup_runtime_s(output_farm_dir / f"RUN{run_id}")
-            if runtime_s is None:
+            result = extract_coup_result(output_farm_dir / f"RUN{run_id}")
+            if result is None:
                 warn(f"Coup success status but usable runtime is unavailable for {farm}/{run_hint}")
                 aggregates[key].timeout_count += 1
             else:
-                aggregates[key].add(runtime_s, runtime_s)
+                runtime_s, num_solutions = result
+                instance_id = run_to_instance.get(run_id, run_hint)
+                aggregates[key].add(instance_id, runtime_s, runtime_s, num_solutions)
         elif status_code == 90:
             aggregates[key].memory_out_count += 1
         elif status_code == 91:
@@ -767,7 +838,7 @@ def write_tex(
     speedup_baseline_method: str,
 ) -> None:
     tex_path.parent.mkdir(parents=True, exist_ok=True)
-    lines: List[str] = [r"% Requires: \usepackage{booktabs,graphicx,multirow}"]
+    lines: List[str] = [r"% Requires: \usepackage{booktabs,longtable,multirow}"]
     eps = 1e-12
     for problem in ("MOKP", "MOSPP", "MOTSP"):
         allowed_cases = ALLOWED_CASES_BY_PROBLEM.get(problem)
@@ -786,9 +857,12 @@ def write_tex(
             (key.n, key.k, key.method): key for key in problem_rows
         }
 
-        # Best (minimum) total-time averages across methods for each (N, K).
+        # Best (minimum) total-time averages across methods for each (N, K), and the
+        # baseline (Smdd/Coup) average + solved-instance set used for the
+        # Smdd-solved-subset comparison columns.
         best_by_size: Dict[Tuple[int, int], Optional[float]] = {}
         baseline_by_size: Dict[Tuple[int, int], Optional[float]] = {}
+        baseline_instances_by_size: Dict[Tuple[int, int], set] = {}
         for size in sizes:
             best_total: Optional[float] = None
             baseline_total: Optional[float] = None
@@ -807,41 +881,55 @@ def write_tex(
             best_by_size[size] = best_total
             baseline_by_size[size] = baseline_total
 
+            baseline_key = key_lookup.get((size[0], size[1], speedup_baseline_method))
+            baseline_agg = aggregates.get(baseline_key) if baseline_key is not None else None
+            baseline_instances_by_size[size] = (
+                set(baseline_agg.instance_times) if baseline_agg is not None else set()
+            )
+
         if len(lines) > 1:
             lines.append("")
-        lines.append(r"\begin{table*}[t]")
-        lines.append(r"\centering")
-        lines.append(r"\scriptsize")
         caption = PROBLEM_CAPTIONS.get(problem, problem)
-        lines.append(rf"\caption{{{latex_escape(caption)}}}")
-        lines.append(r"\resizebox{\textwidth}{!}{%")
-        lines.append(r"\begin{tabular}{rrlrrl|rrlrrl}")
-        lines.append(r"\toprule")
-        lines.append(
-            r"N & K & Method & Time (S) & Speed-up & $S^{(M,T)}$ & "
-            r"N & K & Method & Time (S) & Speed-up & $S^{(M,T)}$ \\"
+        label = f"tab:{problem.lower()}_result"
+        header_row = (
+            r"N & K & Method & Time (S) & Speed-up & $S^{(M,T)}$ & PAR2 (S) & "
+            r"Time$_{\textsc{Smdd}}$ (S) & Speed-up$_{\textsc{Smdd}}$ & $|\mathcal{Y}_N|$ \\"
         )
-        lines.append(r"\midrule")
 
-        size_pairs: List[Tuple[Tuple[int, int], Optional[Tuple[int, int]]]] = []
-        for idx in range(0, len(sizes), 2):
-            left_size = sizes[idx]
-            right_size = sizes[idx + 1] if idx + 1 < len(sizes) else None
-            size_pairs.append((left_size, right_size))
+        lines.append(r"\begingroup")
+        lines.append(r"\scriptsize")
+        lines.append(r"\begin{longtable}{rrlrrlrrrr}")
+        lines.append(rf"\caption{{{latex_escape(caption)}}}")
+        lines.append(rf"\label{{{label}}}\\")
+        lines.append(r"\toprule")
+        lines.append(header_row)
+        lines.append(r"\midrule")
+        lines.append(r"\endfirsthead")
+        lines.append("")
+        lines.append(rf"\multicolumn{{10}}{{l}}{{\small\itshape Table \thetable{{}} continued from previous page}} \\")
+        lines.append(r"\toprule")
+        lines.append(header_row)
+        lines.append(r"\midrule")
+        lines.append(r"\endhead")
+        lines.append("")
+        lines.append(r"\midrule")
+        lines.append(r"\multicolumn{10}{r}{\small\itshape continued on next page} \\")
+        lines.append(r"\endfoot")
+        lines.append("")
+        lines.append(r"\bottomrule")
+        lines.append(r"\endlastfoot")
+        lines.append("")
 
         def render_cells(
-            size: Optional[Tuple[int, int]], method: str, method_idx: int
-        ) -> Tuple[str, str, str, str, str, str]:
-            if size is None:
-                return ("", "", "", "", "", "")
-
+            size: Tuple[int, int], method: str, method_idx: int
+        ) -> Tuple[str, str, str, str, str, str, str, str, str, str]:
             n, k = size
             n_text = rf"\multirow{{{len(methods)}}}{{*}}{{{n}}}" if method_idx == 0 else ""
             k_text = rf"\multirow{{{len(methods)}}}{{*}}{{{k}}}" if method_idx == 0 else ""
             method_text = tex_method_display_name(problem, method)
             key = key_lookup.get((n, k, method))
             if key is None:
-                return (n_text, k_text, method_text, "--", "--", r"$10$")
+                return (n_text, k_text, method_text, "--", "--", r"$10$", "--", "--", "--", "--")
 
             agg = aggregates.get(key, Aggregate())
             if agg.count > 0:
@@ -858,6 +946,26 @@ def write_tex(
                 avg_total = "--"
                 speedup = "--"
 
+            par2_value = agg.par2()
+            par2_text = format_time_ceil_int(par2_value) if par2_value is not None else "--"
+
+            # Restrict comparison to instances the Smdd baseline itself solved.
+            baseline_instances = baseline_instances_by_size.get(size, set())
+            smdd_time_text = "--"
+            smdd_speedup_text = "--"
+            common_instances = baseline_instances & set(agg.instance_times)
+            if common_instances:
+                smdd_avg = sum(agg.instance_times[i] for i in common_instances) / len(common_instances)
+                smdd_time_text = format_time_ceil_int(smdd_avg)
+                baseline_total = baseline_by_size.get(size)
+                if baseline_total is not None and smdd_avg > 0.0:
+                    smdd_speedup_text = format_speedup(baseline_total / smdd_avg).replace("x", r"$\times$")
+
+            avg_solutions_value = agg.avg_num_solutions()
+            avg_solutions_text = (
+                f"{avg_solutions_value:.1f}" if avg_solutions_value is not None else "--"
+            )
+
             return (
                 n_text,
                 k_text,
@@ -865,22 +973,21 @@ def write_tex(
                 avg_total,
                 speedup,
                 format_solved_tex(agg),
+                par2_text,
+                smdd_time_text,
+                smdd_speedup_text,
+                avg_solutions_text,
             )
 
-        for pair_idx, (left_size, right_size) in enumerate(size_pairs):
+        for size_idx, size in enumerate(sizes):
             for method_idx, method in enumerate(methods):
-                left_cells = render_cells(left_size, method, method_idx)
-                right_cells = render_cells(right_size, method, method_idx)
-                row_cells = list(left_cells) + list(right_cells)
+                row_cells = render_cells(size, method, method_idx)
                 lines.append(" & ".join(row_cells) + r" \\")
-            if pair_idx < len(size_pairs) - 1:
+            if size_idx < len(sizes) - 1:
                 lines.append(r"\midrule")
 
-        lines.append(r"\bottomrule")
-        lines.append(r"\end{tabular}")
-        lines.append(r"}")
-        lines.append(rf"\label{{tab:{problem.lower()}_result}}")
-        lines.append(r"\end{table*}")
+        lines.append(r"\end{longtable}")
+        lines.append(r"\endgroup")
 
     tex_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -890,12 +997,14 @@ def main() -> int:
 
     all_expected: List[RowKey] = []
     run_mappings: Dict[str, Dict[int, RowKey]] = {}
+    instance_mappings: Dict[str, Dict[int, str]] = {}
     skipped_mappings: Dict[str, set[int]] = {}
 
     for farm in args.farms:
         table_path = args.cc_root / farm / "table.dat"
-        run_to_key, expected, skipped_run_ids = parse_table_for_farm(farm, table_path)
+        run_to_key, run_to_instance, expected, skipped_run_ids = parse_table_for_farm(farm, table_path)
         run_mappings[farm] = run_to_key
+        instance_mappings[farm] = run_to_instance
         skipped_mappings[farm] = skipped_run_ids
         all_expected.extend(expected)
 
@@ -910,6 +1019,7 @@ def main() -> int:
                 cc_farm_dir=args.cc_root / farm,
                 output_farm_dir=output_farm_dir,
                 run_to_key=run_mappings[farm],
+                run_to_instance=instance_mappings[farm],
                 aggregates=aggregates,
             )
             continue
@@ -919,20 +1029,21 @@ def main() -> int:
                 cc_farm_dir=args.cc_root / farm,
                 output_farm_dir=output_farm_dir,
                 run_to_key=run_mappings[farm],
+                run_to_instance=instance_mappings[farm],
                 aggregates=aggregates,
             )
             continue
 
-        for key, record, run_name, case_stderr, case_stdout, has_frontier in scan_output_runs(
-            farm, output_farm_dir, run_mappings[farm], skipped_mappings.get(farm, set())
+        for key, instance_id, record, run_name, case_stderr, case_stdout, has_frontier in scan_output_runs(
+            farm, output_farm_dir, run_mappings[farm], instance_mappings[farm], skipped_mappings.get(farm, set())
         ):
             if has_frontier and record is not None:
                 metrics = extract_metrics_for_key(
                     key, record, farm=farm, run_hint=f"{run_name}:{key.problem}-{key.n}-{key.k}-{key.method}"
                 )
                 if metrics is not None:
-                    total_wall_s, enum_wall_s = metrics
-                    aggregates[key].add(total_wall_s, enum_wall_s)
+                    total_wall_s, enum_wall_s, num_solutions = metrics
+                    aggregates[key].add(instance_id, total_wall_s, enum_wall_s, num_solutions)
                     continue
             elif has_frontier:
                 warn(f"Frontier exists but usable stats are unavailable for {farm}/{run_name}")
