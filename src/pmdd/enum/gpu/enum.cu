@@ -381,7 +381,8 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
 
     init_timer.stop();
 
-    // 3. Dynamic layer selection loop (all data stays on GPU)
+    // 3. Frontiers stay on the device. The host compares scores and updates
+    // only the score of the direction that advanced.
     int layer_td = 0;
     int layer_bu = num_layers - 1;
     int topdown_score = 0;
@@ -718,7 +719,8 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
 
     init_timer.stop();
 
-    // 3. Dynamic layer selection loop (all data stays on GPU)
+    // 3. Frontiers stay on the device. The host compares scores and updates
+    // only the score of the direction that advanced.
     int layer_td = 0;
     int layer_bu = num_layers - 1;
     int topdown_score = 0;

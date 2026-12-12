@@ -116,6 +116,8 @@ __global__ void count_destination_candidates_kernel(const int *in_edge_offsets,
     }
 }
 
+// Each warp shifts a source frontier by one arc weight at a time. Writing
+// in packed edge order keeps each destination's candidates contiguous.
 __global__ void materialize_edge_candidates_kernel(const int *edge_src, const ObjType *edge_weights,
                                                    const int *edge_offsets, const int *edge_counts,
                                                    const int *prev_offsets,
@@ -636,6 +638,8 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
                 }
                 layer_candidates_std = population_std_from_device_counts(d_cand_counts);
 
+                // Split only between destinations so all competing points are
+                // compared together, even if one node alone exceeds --max-cand.
                 if (total_candidates > max_candidate_points_per_batch) {
                     thrust::host_vector<int> h_in_edge_offsets = packed.td_in_edge_offsets;
                     thrust::host_vector<int> h_edge_offsets = d_edge_offsets;

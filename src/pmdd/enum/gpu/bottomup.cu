@@ -70,7 +70,7 @@ inline double population_std_from_device_counts(const thrust::device_vector<int>
 }
 
 // ---------------------------------------------------------------
-// Kernels for MDD layer expansion.
+// Shared BDD and MDD layer expansion kernels.
 // ---------------------------------------------------------------
 
 __global__ void count_edge_candidates_kernel(const int *edge_src, const int *prev_offsets,
@@ -140,7 +140,8 @@ __device__ int find_dst_node(int block_idx, const int *block_offsets, int next_n
     return low;
 }
 
-// mark_local_dominated_kernel uses a strictly load balanced 1D grid.
+// A block owns one tile of candidates but scans every tile for the same
+// destination. Candidates at other nodes may have different feasible continuations.
 __global__ void mark_local_dominated_kernel(const ObjType *points, const int *in_edge_offsets,
                                             const int *edge_offsets, const int *block_offsets,
                                             int next_nodes, int *alive, int *next_sizes) {

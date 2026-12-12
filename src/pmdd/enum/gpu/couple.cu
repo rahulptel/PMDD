@@ -56,7 +56,7 @@ struct FrontierSumScore {
 };
 
 // ---------------------------------------------------------------
-// Cutset coupling kernels for MDD
+// Cutset coupling kernels for BDD and MDD
 // ---------------------------------------------------------------
 
 __global__ void compact_alive_points_kernel(const int *alive, const int *prefix,
@@ -416,6 +416,8 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
 
     const long long MAX_BATCH_PRODUCTS = gpu_max_prod;
 
+    // Batch whole nodes. If one prefix/suffix product exceeds --max-prod,
+    // process that node alone so the loop always advances.
     int batch_begin = 0;
     while (batch_begin < static_cast<int>(nz_nodes.size())) {
         ScopedWallTimer batch_timer(stats != NULL ? &stats->timing.wall_join_prepare_s : NULL);
@@ -472,6 +474,8 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
         if (!timer.end(true))
             return NULL;
 
+        // Products now represent complete paths, so dominance applies across
+        // nodes. Filter against earlier batches before the pairwise batch scan.
         int batch_frontier_size = batch_product_count;
         if (frontier_size > 0) {
             thrust::device_vector<int> alive_batch(batch_frontier_size, 0);

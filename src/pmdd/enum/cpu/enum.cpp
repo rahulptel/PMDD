@@ -64,6 +64,8 @@ ParetoFrontier *topdown_cpu_enumerate(BDD *bdd, bool maximization, const int pro
             stats->std_frontier_survivors_per_layer[l] = std_bdd_survivors_topdown_layer(bdd, l);
         }
 
+        // Several children can read the same parent frontier. Recycle it only
+        // after all nodes in the next layer have finished reading it.
         for (size_t i = 0; i < bdd->layers[l - 1].size(); ++i) {
             recycle_frontier(mgmr, bdd->layers[l - 1][i]->pareto_frontier, parallel_mode);
         }
@@ -374,6 +376,8 @@ ParetoFrontier *coupled_cpu_enumerate(BDD *bdd, bool maximization, const int pro
             metrics_enabled ? WallClock::now() : WallClock::time_point();
         const WallClock::time_point convolution_begin =
             metrics_enabled ? WallClock::now() : WallClock::time_point();
+        // Only prefixes and suffixes at the same node form valid paths.
+        // Each worker prunes its own sums before the final merge across nodes.
         std::vector<ParetoFrontier *> partial(threads, NULL);
         CUMODD_OMP_PARALLEL_NUM_THREADS(threads) {
             const int tid = cumodd_omp_thread_num();
@@ -542,6 +546,8 @@ ParetoFrontier *coupled_mdd_cpu_enumerate(MDD *mdd, EnumerationStats *stats, int
             metrics_enabled ? WallClock::now() : WallClock::time_point();
         const WallClock::time_point convolution_begin =
             metrics_enabled ? WallClock::now() : WallClock::time_point();
+        // Only prefixes and suffixes at the same node form valid paths.
+        // Each worker prunes its own sums before the final merge across nodes.
         std::vector<ParetoFrontier *> partial(threads, NULL);
         CUMODD_OMP_PARALLEL_NUM_THREADS(threads) {
             const int tid = cumodd_omp_thread_num();

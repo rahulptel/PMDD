@@ -38,7 +38,7 @@ class ParetoFrontier {
     // Merge pareto frontier solutions with shift
     void merge(const ParetoFrontier &frontier, const ObjType *shift);
 
-    // Convolute two nodes from this set to this one
+    // Accumulate nondominated pairwise sums from two frontiers.
     void convolute(const ParetoFrontier &fA, const ParetoFrontier &fB);
 
     // Remove pre-set dominated solutions
@@ -169,7 +169,8 @@ template <> inline bool AdominatesB<0>(const ObjType *v1, const ObjType *v2) { r
 // Merge pareto frontier into existing set
 //
 inline void ParetoFrontier::merge(const ParetoFrontier &frontier) {
-    // last position to check
+    // The incoming frontier is already nondominated, so its points need no
+    // comparisons with one another. Stop at the original buffer length.
     int end = sols.size();
     // if current solution set was modified
     bool modified = false;
@@ -237,7 +238,7 @@ inline void ParetoFrontier::merge(const ParetoFrontier &frontier) {
 // Merge pareto frontier into existing set considering shift
 //
 inline void ParetoFrontier::merge(const ParetoFrontier &frontier, const ObjType *shift) {
-    // last position to check
+    // A common shift preserves dominance, so the same fixed bound applies here.
     int end = sols.size();
     // if current solution set was modified
     // bool modified = false;
@@ -350,9 +351,11 @@ inline void ParetoFrontier::remove_empty() {
 }
 
 //
-// Convolute two nodes from this set to this one
+// Accumulate nondominated pairwise sums from two frontiers.
 //
 inline void ParetoFrontier::convolute(const ParetoFrontier &fA, const ParetoFrontier &fB) {
+    // Each point of the smaller frontier shifts the entire larger frontier.
+    // This minimizes merge calls and avoids storing the full Cartesian product.
     if (fA.sols.size() < fB.sols.size()) {
         for (int j = 0; j < fA.sols.size(); j += NOBJS) {
             std::copy(fA.sols.begin() + j, fA.sols.begin() + j + NOBJS, auxB);

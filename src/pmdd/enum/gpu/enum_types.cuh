@@ -122,7 +122,8 @@ inline bool sample_gpu_memory_peak(std::string *reason, const long long baseline
 int compute_expansion_score(const thrust::device_vector<int> &offsets,
                             const thrust::device_vector<int> &arc_counts, int num_nodes);
 
-// Frontier offsets count points. Multiply by NOBJS to index the flat point arrays.
+// Node i owns points [offsets[i], offsets[i+1]). The final offset is the total
+// point count. Point p starts at p * NOBJS in the corresponding points array.
 bool expand_layer_frontiers(
     const thrust::device_vector<int> &in_edge_offsets, const thrust::device_vector<int> &edge_src,
     const thrust::device_vector<ObjType> &edge_weights, int num_edges, int next_nodes,

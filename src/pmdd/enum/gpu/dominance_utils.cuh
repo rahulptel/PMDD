@@ -7,6 +7,8 @@
 
 #include "../../util/util.hpp"
 
+// For equal points, only the earlier index can eliminate the later one.
+// Otherwise parallel comparisons could discard every copy of a point.
 static __device__ __forceinline__ bool
 dominates_or_tie_before(const ObjType *lhs, const ObjType *rhs, bool tie_before) {
     bool strict = false;
