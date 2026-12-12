@@ -1,5 +1,7 @@
 // ----------------------------------------------------------
-// CUDA enumeration public entry points & orchestration
+// CUDA dispatch and BDD/MDD layer packing.
+// Drives MDD top-down enumeration and both coupled traversals.
+// Standalone BDD top-down enumeration runs in topdown.cu.
 // ----------------------------------------------------------
 
 #include "../../util/cli_parser.hpp"
@@ -86,7 +88,7 @@ ParetoFrontier *coupled_cuda_enumerate(MDD *mdd, EnumerationStats *stats, std::s
 }
 
 // ----------------------------------------------------------
-// MDD Packing Helper Implementation
+// MDD layer packing
 // ----------------------------------------------------------
 
 // Group arcs by the node receiving points in each traversal direction.
@@ -473,6 +475,7 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
                                d_bu_points, stats, reason, gpu_max_prod);
 }
 
+// BDD layer packing
 void pack_bdd_layers(BDD *bdd, std::vector<PackedBDDLayer> &packed, bool pack_bottom_up,
                      bool pack_heuristic, const int problem_type, const int state_dominance,
                      bool maximization, EnumerationStats *stats) {
@@ -663,6 +666,7 @@ void pack_bdd_layers(BDD *bdd, std::vector<PackedBDDLayer> &packed, bool pack_bo
     }
 }
 
+// BDD coupled traversal and cutset selection
 ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const int problem_type,
                                            const int state_dominance, EnumerationStats *stats,
                                            std::string *reason, long long gpu_batch_size,

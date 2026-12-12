@@ -1,5 +1,6 @@
 // ----------------------------------------------------------
-// CUDA Coupled (Dynamic Layer Cutset) Enumeration for BDD and MDD
+// BDD/MDD cutset join and global Pareto filtering.
+// enum.cu selects the meeting layer and passes both frontiers here.
 // ----------------------------------------------------------
 
 #include "enum_types.cuh"
@@ -139,9 +140,8 @@ __global__ void mark_globally_dominated_kernel(const ObjType *points, int num_po
         alive[i] = dom ? 0 : 1;
 }
 
-// Like mark_dominated_by_frontier_kernel, but equality also removes candidates.
-// This keeps duplicates from being appended when two already-clean frontiers are
-// merged and an identical point exists in the old frontier.
+// Discard candidates dominated by or equal to a point in the running
+// frontier. On equality the existing copy survives.
 __global__ void mark_dominated_or_equal_by_frontier_kernel(const ObjType *candidates, int num_cand,
                                                            const ObjType *frontier,
                                                            int num_frontier, int *alive) {
@@ -227,7 +227,7 @@ __global__ void mark_frontier_dominated_by_batch_kernel(const ObjType *frontier,
         alive[i] = dom ? 0 : 1;
 }
 
-// Removed functors for global sorting since they break edge_offsets mapping
+// Host helpers for compaction, batch pruning and frontier merging
 
 bool compact_points_by_alive(thrust::device_vector<ObjType> &points, int &num_points,
                              const thrust::device_vector<int> &alive, int live_points,

@@ -1,5 +1,7 @@
 // ----------------------------------------------------------
-// Shared BDD/MDD layer expansion and bottom-up entry points
+// Shared CUDA expansion for MDD top-down and BDD/MDD coupled enumeration.
+// Top-down wrappers in topdown.cu and bottom-up wrappers here pass
+// direction-specific arcs to expand_layer_frontiers.
 // ----------------------------------------------------------
 
 #include "enum_types.cuh"
@@ -231,8 +233,6 @@ __global__ void compute_layer_score_kernel(const int *offsets, const int *arc_co
         return;
     out[i] = (offsets[i + 1] - offsets[i]) * arc_counts[i];
 }
-
-// Removed functors for global sorting since they break edge_offsets mapping
 
 } // anonymous namespace
 
@@ -594,7 +594,7 @@ int compute_expansion_score(const thrust::device_vector<int> &offsets,
 }
 
 // ---------------------------------------------------------------
-// Layer expansion API
+// Bottom-up expansion for coupled enumeration
 // ---------------------------------------------------------------
 
 bool bottomup_expand_mdd_layer(

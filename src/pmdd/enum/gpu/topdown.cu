@@ -1,5 +1,7 @@
 // ----------------------------------------------------------
-// BDD top-down enumeration and BDD/MDD top-down layer entry points
+// Standalone BDD top-down enumeration uses its own expansion kernels
+// and supports optional knapsack state dominance. The layer wrappers
+// below call bottomup.cu for MDD top-down and both coupled traversals.
 // ----------------------------------------------------------
 
 #include "../../util/cli_parser.hpp"
@@ -996,7 +998,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
 }
 
 // ---------------------------------------------------------------
-// MDD GPU Top-Down Layer Expansion Wrapper
+// MDD top-down expansion for standalone and coupled enumeration
 // ---------------------------------------------------------------
 
 // Both wrappers use the shared expansion in bottomup.cu. Incoming arcs
@@ -1019,7 +1021,7 @@ bool topdown_expand_mdd_layer(
 }
 
 // ---------------------------------------------------------------
-// BDD GPU Top-Down Layer Expansion Wrapper
+// BDD top-down expansion for coupled enumeration
 // ---------------------------------------------------------------
 
 bool topdown_expand_bdd_layer(

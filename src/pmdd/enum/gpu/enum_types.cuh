@@ -1,5 +1,5 @@
 // ----------------------------------------------------------
-// Shared CUDA enumeration types and layer expansion API
+// Packed BDD/MDD layers and CUDA interfaces for expansion, scoring and cutset joins
 // ----------------------------------------------------------
 
 #ifndef CUDA_ENUM_TYPES_CUH_
