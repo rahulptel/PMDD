@@ -1,7 +1,7 @@
 // ----------------------------------------------------------
 // Standalone BDD top-down enumeration uses its own expansion kernels
 // and supports optional knapsack state dominance. The layer wrappers
-// below call bottomup.cu for MDD top-down and both coupled traversals.
+// below call expansion.cu for MDD top-down and both coupled traversals.
 // ----------------------------------------------------------
 
 #include "../../util/cli_parser.hpp"
@@ -1001,7 +1001,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
 // MDD top-down expansion for standalone and coupled enumeration
 // ---------------------------------------------------------------
 
-// Both wrappers use the shared expansion in bottomup.cu. Incoming arcs
+// Both wrappers use the shared expansion in expansion.cu. Incoming arcs
 // group shifted source points by destination for node-local dominance checks.
 bool topdown_expand_mdd_layer(
     const PackedMDDLayer &packed_layer, const thrust::device_vector<int> &d_prev_offsets,

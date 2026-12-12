@@ -2,10 +2,13 @@
 
 Scope: the GPU bidirectional / dynamic-layer-cutset path — `enumerate_mdd_coupled` and
 `coupled_bdd_cuda_enumerate` in `src/pmdd/enum/gpu/enum.cu`, the shared layer expansion
-`expand_layer_frontiers` in `src/pmdd/enum/gpu/bottomup.cu`, and the cutset join
+`expand_layer_frontiers` in `src/pmdd/enum/gpu/expansion.cu`, and the cutset join
 `couple_cutsets_cuda` in `src/pmdd/enum/gpu/couple.cu`. The BDD top-down twin in
 `src/pmdd/enum/gpu/topdown.cu` shares almost all of these patterns, so most items apply
 there too.
+
+Older references below to shared kernels and scoring in `bottomup.cu` now point
+to `expansion.cu`. The bottom-up wrappers remain in `bottomup.cu`.
 
 Items are grouped by theme and tagged **[P0]** (do first, high impact / low risk),
 **[P1]** (high impact, more work), **[P2]** (worthwhile, lower or situational payoff).
