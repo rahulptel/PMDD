@@ -4,11 +4,9 @@
 
 // General includes
 #include <chrono>
-#include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <exception>
-#include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <string>
 
@@ -37,22 +35,216 @@
 
 using namespace std;
 
+struct PhaseTime {
+    double cpu_s;
+    double wall_s;
+};
+
+struct PhaseTimer {
+    chrono::steady_clock::time_point wall_begin = chrono::steady_clock::now();
+    clock_t cpu_begin = clock();
+
+    PhaseTime elapsed() const {
+        const double cpu_s = static_cast<double>(clock() - cpu_begin) / CLOCKS_PER_SEC;
+        return {cpu_s, chrono::duration<double>(chrono::steady_clock::now() - wall_begin).count()};
+    }
+};
+
 template <typename DD>
-static vector<long> compute_layer_sizes(const DD *dd) {
-    vector<long> layer_sizes;
-    if (dd == NULL) {
-        return layer_sizes;
-    }
-    layer_sizes.reserve(dd->num_layers);
+static void record_structure(DD *dd, DDStats &summary) {
+    summary.max_num_nodes_per_layer.reserve(dd->num_layers);
     for (int l = 0; l < dd->num_layers; ++l) {
-        layer_sizes.push_back(static_cast<long>(dd->layers[l].size()));
+        summary.max_num_nodes_per_layer.push_back(static_cast<long>(dd->layers[l].size()));
     }
-    return layer_sizes;
+    summary.max_num_in_arcs = dd->get_max_num_in_arcs();
+    summary.total_num_in_arcs = dd->get_total_num_in_arcs();
 }
 
-//
-// Main function
-//
+static BDD *build_bdd(const CliOptions &options, DDStats &summary, PhaseTime &read_time,
+                      PhaseTime &compile_time) {
+    BDD *bdd = NULL;
+    PhaseTimer timer;
+    if (options.problem_type == PROBLEM_KNAPSACK) {
+        KnapsackInstance inst;
+        inst.read(const_cast<char *>(options.input_path.c_str()));
+        read_time = timer.elapsed();
+        timer = PhaseTimer();
+
+        KnapsackBDDConstructor constructor(&inst);
+        bdd = constructor.generate_exact();
+        summary.original_width = bdd->get_width();
+        summary.original_num_nodes = bdd->get_num_nodes();
+
+        BDDAlg::reduce(bdd);
+        constructor.update_node_weights(bdd);
+        BDDAlg::reduce(bdd);
+        constructor.update_node_weights(bdd);
+    } else {
+        SetPackingInstance setpack(options.input_path.c_str());
+        read_time = timer.elapsed();
+        timer = PhaseTimer();
+
+        IndepSetInst *inst = setpack.create_indepset_instance();
+        IndepSetBDDConstructor constructor(inst, setpack.objs);
+        bdd = constructor.generate_exact();
+        summary.original_width = bdd->get_width();
+        summary.original_num_nodes = bdd->get_num_nodes();
+    }
+
+    summary.reduced_width = bdd->get_width();
+    summary.reduced_num_nodes = bdd->get_num_nodes();
+    record_structure(bdd, summary);
+    compile_time = timer.elapsed();
+    return bdd;
+}
+
+static ParetoFrontier *dispatch(BDD *bdd, const CliOptions &options, EnumerationStats *stats,
+                                string &cuda_reason) {
+    const bool maximization = true;
+    const int problem = options.problem_type;
+    const int dominance = options.state_dominance;
+    switch (options.method) {
+    case METHOD_TOPDOWN:
+        if (options.backend == BACKEND_GPU) {
+            return MultiobjEnum::pareto_frontier_topdown_cuda(
+                bdd, maximization, problem, dominance, stats, &cuda_reason, options.gpu_batch_size);
+        }
+        return MultiobjEnum::pareto_frontier_topdown(
+            bdd, maximization, problem, dominance, stats, options.cpu_threads);
+    case METHOD_BOTTOMUP:
+        if (options.backend == BACKEND_GPU) {
+            cout << "Error - GPU backend is unsupported for method 2." << endl;
+            exit(1);
+        }
+        return MultiobjEnum::pareto_frontier_bottomup(
+            bdd, maximization, problem, dominance, stats, options.cpu_threads);
+    case METHOD_COUPLED:
+        if (options.backend == BACKEND_GPU) {
+            return MultiobjEnum::pareto_frontier_dynamic_layer_cutset_cuda(
+                bdd, maximization, problem, dominance, stats, &cuda_reason,
+                options.gpu_batch_size, options.gpu_max_prod);
+        }
+        return MultiobjEnum::pareto_frontier_dynamic_layer_cutset(
+            bdd, maximization, problem, dominance, stats, options.cpu_threads);
+    default:
+        cout << "Error - method not recognized" << endl;
+        exit(1);
+    }
+}
+
+static ParetoFrontier *dispatch(MDD *mdd, const CliOptions &options, EnumerationStats *stats,
+                                string &cuda_reason) {
+    switch (options.method) {
+    case METHOD_TOPDOWN:
+        if (options.backend == BACKEND_GPU) {
+            return MultiobjEnum::pareto_frontier_topdown_cuda(
+                mdd, stats, &cuda_reason, options.gpu_batch_size);
+        }
+        return MultiobjEnum::pareto_frontier_topdown(mdd, stats, options.cpu_threads);
+    case METHOD_COUPLED:
+        if (options.backend == BACKEND_GPU) {
+            return MultiobjEnum::pareto_frontier_dynamic_layer_cutset_cuda(
+                mdd, stats, &cuda_reason, options.gpu_batch_size, options.gpu_max_prod);
+        }
+        return MultiobjEnum::pareto_frontier_dynamic_layer_cutset(mdd, stats, options.cpu_threads);
+    default:
+        cout << "Error - method " << options.method << " not valid for TSP" << endl;
+        exit(1);
+    }
+}
+
+template <typename DD>
+static ParetoFrontier *enumerate(DD *dd, const CliOptions &options, EnumerationStats &stats) {
+    string reason;
+    if (options.backend == BACKEND_GPU) {
+        ParetoFrontier *frontier = dispatch(dd, options, &stats, reason);
+        if (frontier == NULL) {
+            const char *method = options.method == METHOD_TOPDOWN ? "top-down" : "coupled";
+            cout << "Error - GPU backend requested but " << method << " enumeration failed";
+            if (!reason.empty()) cout << ": " << reason;
+            cout << endl;
+            exit(1);
+        }
+        return frontier;
+    }
+
+    try {
+        ParetoFrontier *frontier = dispatch(dd, options, &stats, reason);
+        if (frontier == NULL) {
+            cout << "\nError - pareto frontier not computed" << endl;
+            exit(1);
+        }
+        return frontier;
+    } catch (const std::exception &e) {
+        cout << "Error - CPU backend enumeration failed: " << e.what() << endl;
+        exit(1);
+    }
+}
+
+static void report_results(const CliOptions &options, ParetoFrontier *frontier,
+                           const DDStats &summary, EnumerationStats &stats,
+                           PhaseTime read_time, PhaseTime compile_time, PhaseTime enum_time) {
+    frontier->sort_lexicographic_ascending();
+    if (options.save_frontier) {
+        string error;
+        if (!write_frontier_gzip_csv(frontier, options.frontier_out_path, &error)) {
+            cout << "Error - failed to save frontier to '" << options.frontier_out_path << "'";
+            if (!error.empty()) cout << ": " << error;
+            cout << endl;
+            exit(1);
+        }
+    }
+
+    // Solvers reset their timing counters on entry, so add run times after enumeration.
+    EnumerationTiming &timing = stats.timing;
+    timing.cpu_read_s = read_time.cpu_s;
+    timing.wall_read_s = read_time.wall_s;
+    timing.cpu_compile_s = compile_time.cpu_s;
+    timing.wall_compile_s = compile_time.wall_s;
+    timing.cpu_enumeration_s = enum_time.cpu_s;
+    timing.wall_enumeration_s = enum_time.wall_s;
+    timing.cpu_total_s = read_time.cpu_s + compile_time.cpu_s + enum_time.cpu_s;
+    timing.wall_total_s = read_time.wall_s + compile_time.wall_s + enum_time.wall_s;
+    timing.finalize(options.backend == BACKEND_GPU);
+    stats.num_solutions = frontier->get_num_sols();
+    stats.cpu_mem_peak_bytes = get_cpu_peak_memory_bytes();
+    print_and_save_run_summary(options, &stats, summary, frontier);
+}
+
+static void run_bdd(const CliOptions &options) {
+    DDStats summary;
+    PhaseTime read_time, compile_time;
+    BDD *bdd = build_bdd(options, summary, read_time, compile_time);
+
+    EnumerationStats stats;
+    stats.profile = options.profile;
+    PhaseTimer enum_timer;
+    ParetoFrontier *frontier = enumerate(bdd, options, stats);
+    report_results(options, frontier, summary, stats, read_time, compile_time, enum_timer.elapsed());
+}
+
+static void run_tsp(const CliOptions &options) {
+    DDStats summary;
+    PhaseTimer read_timer;
+    TSPInstance inst;
+    inst.read(options.input_path.c_str());
+    const PhaseTime read_time = read_timer.elapsed();
+
+    PhaseTimer compile_timer;
+    MDDTSPConstructor constructor(&inst);
+    MDD *mdd = constructor.generate_exact();
+    assert(mdd != NULL);
+    record_structure(mdd, summary);
+    const PhaseTime compile_time = compile_timer.elapsed();
+
+    // Historical TSP timings include stats initialization in enumeration.
+    PhaseTimer enum_timer;
+    EnumerationStats stats;
+    stats.profile = options.profile;
+    ParetoFrontier *frontier = enumerate(mdd, options, stats);
+    report_results(options, frontier, summary, stats, read_time, compile_time, enum_timer.elapsed());
+}
+
 int main(int argc, char *argv[]) {
     CliOptions options;
     string parse_error;
@@ -61,379 +253,17 @@ int main(int argc, char *argv[]) {
             cout << parse_error << endl;
         }
         print_usage();
-        exit(1);
+        return 1;
     }
 
-    const string input_path = options.input_path;
-    const int problem_type = options.problem_type;
-    const int method = options.method;
-    bool maximization = true;
-    const int state_dominance = options.state_dominance;
-    const Backend backend = options.backend;
-    const int cpu_threads = options.cpu_threads;
-    const long long gpu_batch_size = options.gpu_batch_size;
-    const long long gpu_max_prod = options.gpu_max_prod;
-    const bool save_frontier = options.save_frontier;
-    const string frontier_out_path = options.frontier_out_path;
-    const bool save_stats = options.save_stats;
-    const string stats_out_path = options.stats_out_path;
-
-    if (backend == BACKEND_CPU) {
-        cumodd_bind_openmp_threads_to_cores_if_applicable(cpu_threads);
+    if (options.backend == BACKEND_CPU) {
+        cumodd_bind_openmp_threads_to_cores_if_applicable(options.cpu_threads);
     }
 
-    typedef std::chrono::steady_clock WallClock;
-    const WallClock::time_point run_wall_begin = WallClock::now();
-    long int original_width;
-    long int reduced_width;
-    long int original_num_nodes;
-    long int reduced_num_nodes;
-    long int max_num_in_arcs = 0;
-    long int total_num_in_arcs = 0;
-    vector<long> layer_sizes;
-
-    // Read problem instance and construct BDD
-    BDD *bdd = NULL;
-    vector<vector<int>> obj_coeffs;
-    double instance_read_wall_s = 0.0;
-    double instance_read_cpu_s = 0.0;
-    WallClock::time_point compilation_wall_begin;
-    clock_t compilation_cpu_begin = 0;
-
-    // --- Knapsack ---
-    if (problem_type == PROBLEM_KNAPSACK) {
-
-        // Read instance
-        const auto read_wall_begin = WallClock::now();
-        const clock_t read_cpu_begin = clock();
-        KnapsackInstance inst;
-        inst.read(const_cast<char *>(input_path.c_str()));
-        instance_read_cpu_s = static_cast<double>(clock() - read_cpu_begin) / CLOCKS_PER_SEC;
-        instance_read_wall_s = std::chrono::duration<double>(WallClock::now() - read_wall_begin).count();
-        compilation_wall_begin = WallClock::now();
-        compilation_cpu_begin = clock();
-
-        // Construct BDD
-        KnapsackBDDConstructor bddCons(&inst);
-        bdd = bddCons.generate_exact();
-
-        original_width = bdd->get_width();
-        original_num_nodes = bdd->get_num_nodes();
-
-        // Reduce BDD
-        BDDAlg::reduce(bdd);
-
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
-
-        // Update node weights
-        bddCons.update_node_weights(bdd);
-
-        // Reduce BDD
-        BDDAlg::reduce(bdd);
-
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
-
-        // Update node weights
-        bddCons.update_node_weights(bdd);
-        layer_sizes = compute_layer_sizes(bdd);
-        max_num_in_arcs = bdd->get_max_num_in_arcs();
-        total_num_in_arcs = bdd->get_total_num_in_arcs();
-    }
-
-    // --- Set Packing ---
-    else if (problem_type == PROBLEM_SET_PACKING) {
-
-        // read instance
-        const auto read_wall_begin = WallClock::now();
-        const clock_t read_cpu_begin = clock();
-        SetPackingInstance setpack(input_path.c_str());
-        instance_read_cpu_s = static_cast<double>(clock() - read_cpu_begin) / CLOCKS_PER_SEC;
-        instance_read_wall_s = std::chrono::duration<double>(WallClock::now() - read_wall_begin).count();
-        compilation_wall_begin = WallClock::now();
-        compilation_cpu_begin = clock();
-
-        // create associated independent set instance
-        IndepSetInst *inst = setpack.create_indepset_instance();
-
-        // generate independent set BDD
-        IndepSetBDDConstructor bddConstructor(inst, setpack.objs);
-        bdd = bddConstructor.generate_exact();
-
-        original_width = bdd->get_width();
-        original_num_nodes = bdd->get_num_nodes();
-
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
-        layer_sizes = compute_layer_sizes(bdd);
-        max_num_in_arcs = bdd->get_max_num_in_arcs();
-        total_num_in_arcs = bdd->get_total_num_in_arcs();
-    }
-
-    // --- TSP ---
-    else if (problem_type == PROBLEM_TSP) {
-        // Read instance
-        const auto read_wall_begin = WallClock::now();
-        const clock_t read_cpu_begin = clock();
-        TSPInstance inst;
-        inst.read(input_path.c_str());
-        instance_read_cpu_s = static_cast<double>(clock() - read_cpu_begin) / CLOCKS_PER_SEC;
-        instance_read_wall_s = std::chrono::duration<double>(WallClock::now() - read_wall_begin).count();
-
-        // Construct MDD
-        const WallClock::time_point compilation_tsp_wall_begin = WallClock::now();
-        clock_t compilation_tsp = clock();
-
-        MDDTSPConstructor mddCons(&inst);
-        MDD *mdd = mddCons.generate_exact();
-        assert(mdd != NULL);
-        const vector<long> mdd_layer_sizes = compute_layer_sizes(mdd);
-        long mdd_max_num_in_arcs = mdd->get_max_num_in_arcs();
-        long mdd_total_num_in_arcs = mdd->get_total_num_in_arcs();
-
-        compilation_tsp = clock() - compilation_tsp;
-        const double compilation_tsp_wall_s =
-            std::chrono::duration_cast<std::chrono::duration<double>>(WallClock::now() -
-                                                                      compilation_tsp_wall_begin)
-                .count();
-
-        // Generate frontier (timed region excludes final lexicographic sort)
-        const WallClock::time_point pareto_tsp_wall_begin = WallClock::now();
-        clock_t pareto_tsp_cpu = clock();
-
-        // Solver-owned stats populated during frontier enumeration.
-        EnumerationStats *enumeration_stats = new EnumerationStats;
-        enumeration_stats->profile = options.profile;
-        ParetoFrontier *pareto_frontier = NULL;
-
-        if (method == METHOD_TOPDOWN) { // Top-down
-            if (backend == BACKEND_GPU) {
-                string cuda_reason;
-                pareto_frontier = MultiobjEnum::pareto_frontier_topdown_cuda(
-                    mdd, enumeration_stats, &cuda_reason, gpu_batch_size);
-                if (pareto_frontier == NULL) {
-                    cout << "Error - GPU backend requested but top-down enumeration failed";
-                    if (!cuda_reason.empty())
-                        cout << ": " << cuda_reason;
-                    cout << endl;
-                    exit(1);
-                }
-            } else {
-                try {
-                    pareto_frontier =
-                        MultiobjEnum::pareto_frontier_topdown(mdd, enumeration_stats, cpu_threads);
-                } catch (const std::exception &e) {
-                    cout << "Error - CPU backend enumeration failed: " << e.what() << endl;
-                    exit(1);
-                }
-            }
-        } else if (method == METHOD_COUPLED) { // Coupled
-            if (backend == BACKEND_GPU) {
-                string cuda_reason;
-                pareto_frontier = MultiobjEnum::pareto_frontier_dynamic_layer_cutset_cuda(
-                    mdd, enumeration_stats, &cuda_reason, gpu_batch_size, gpu_max_prod);
-                if (pareto_frontier == NULL) {
-                    cout << "Error - GPU backend requested but coupled enumeration failed";
-                    if (!cuda_reason.empty())
-                        cout << ": " << cuda_reason;
-                    cout << endl;
-                    exit(1);
-                }
-            } else {
-                try {
-                    pareto_frontier = MultiobjEnum::pareto_frontier_dynamic_layer_cutset(
-                        mdd, enumeration_stats, cpu_threads);
-                } catch (const std::exception &e) {
-                    cout << "Error - CPU backend enumeration failed: " << e.what() << endl;
-                    exit(1);
-                }
-            }
-        } else {
-            cout << "Error - method " << method << " not valid for TSP" << endl;
-            exit(1);
-        }
-        pareto_tsp_cpu = clock() - pareto_tsp_cpu;
-        const double pareto_tsp_wall_enumeration_s =
-            std::chrono::duration_cast<std::chrono::duration<double>>(WallClock::now() -
-                                                                      pareto_tsp_wall_begin)
-                .count();
-
-        assert(pareto_frontier != NULL);
-        pareto_frontier->sort_lexicographic_ascending();
-
-        if (save_frontier) {
-            string save_error;
-            if (!write_frontier_gzip_csv(pareto_frontier, frontier_out_path, &save_error)) {
-                cout << "Error - failed to save frontier to '" << frontier_out_path << "'";
-                if (!save_error.empty()) {
-                    cout << ": " << save_error;
-                }
-                cout << endl;
-                exit(1);
-            }
-        }
-
-        // Run-level summary assembled in main for reporting/output only.
-        DDStats run_summary;
-        run_summary.original_width = -1;
-        run_summary.reduced_width = -1;
-        run_summary.original_num_nodes = -1;
-        run_summary.reduced_num_nodes = -1;
-        run_summary.max_num_nodes_per_layer = mdd_layer_sizes;
-        run_summary.max_num_in_arcs = mdd_max_num_in_arcs;
-        run_summary.total_num_in_arcs = mdd_total_num_in_arcs;
-
-        enumeration_stats->num_solutions = pareto_frontier->get_num_sols();
-        enumeration_stats->timing.cpu_read_s = instance_read_cpu_s;
-        enumeration_stats->timing.wall_read_s = instance_read_wall_s;
-        enumeration_stats->timing.cpu_compile_s = ((double)compilation_tsp) / CLOCKS_PER_SEC;
-        enumeration_stats->timing.cpu_enumeration_s = ((double)pareto_tsp_cpu) / CLOCKS_PER_SEC;
-        enumeration_stats->timing.cpu_total_s =
-            enumeration_stats->timing.cpu_read_s + enumeration_stats->timing.cpu_compile_s +
-            enumeration_stats->timing.cpu_enumeration_s;
-        enumeration_stats->timing.wall_compile_s = compilation_tsp_wall_s;
-        enumeration_stats->timing.wall_enumeration_s = pareto_tsp_wall_enumeration_s;
-        enumeration_stats->timing.wall_total_s = instance_read_wall_s + compilation_tsp_wall_s +
-            pareto_tsp_wall_enumeration_s;
-        enumeration_stats->timing.finalize(backend == BACKEND_GPU);
-        enumeration_stats->cpu_mem_peak_bytes = get_cpu_peak_memory_bytes();
-
-        print_and_save_run_summary(options, enumeration_stats, run_summary, pareto_frontier);
-
-        return 0;
+    if (options.problem_type == PROBLEM_TSP) {
+        run_tsp(options);
     } else {
-        cout << "Error - problem type not recognized" << endl;
-        exit(1);
+        run_bdd(options);
     }
-
-    const clock_t compilation_cpu_elapsed = clock() - compilation_cpu_begin;
-    const double compilation_wall_s = std::chrono::duration_cast<std::chrono::duration<double>>(
-                                          WallClock::now() - compilation_wall_begin)
-                                          .count();
-
-    // Initialize enumeration stats
-    // Solver-owned stats populated during frontier enumeration.
-    EnumerationStats *enumeration_stats = new EnumerationStats;
-    enumeration_stats->profile = options.profile;
-
-    // Compute pareto frontier based on methodology
-    ParetoFrontier *pareto_frontier = NULL;
-    const WallClock::time_point pareto_wall_begin = WallClock::now();
-    const clock_t pareto_cpu_begin = clock();
-
-    if (method == METHOD_TOPDOWN) {
-        // -- Optimal BFS algorithm: top-down --
-        if (backend == BACKEND_GPU) {
-            string cuda_reason;
-            pareto_frontier = MultiobjEnum::pareto_frontier_topdown_cuda(
-                bdd, maximization, problem_type, state_dominance, enumeration_stats, &cuda_reason,
-                gpu_batch_size);
-            if (pareto_frontier == NULL) {
-                cout << "Error - GPU backend requested but top-down enumeration failed";
-                if (!cuda_reason.empty()) {
-                    cout << ": " << cuda_reason;
-                }
-                cout << endl;
-                exit(1);
-            }
-        } else {
-            try {
-                pareto_frontier = MultiobjEnum::pareto_frontier_topdown(
-                    bdd, maximization, problem_type, state_dominance, enumeration_stats,
-                    cpu_threads);
-            } catch (const std::exception &e) {
-                cout << "Error - CPU backend enumeration failed: " << e.what() << endl;
-                exit(1);
-            }
-        }
-    } else if (method == METHOD_BOTTOMUP) {
-        // -- Optimal BFS algorithm: bottom-up --
-        if (backend == BACKEND_GPU) {
-            cout << "Error - GPU backend is unsupported for method 2." << endl;
-            exit(1);
-        }
-        pareto_frontier = MultiobjEnum::pareto_frontier_bottomup(
-            bdd, maximization, problem_type, state_dominance, enumeration_stats, cpu_threads);
-    } else if (method == METHOD_COUPLED) {
-        // -- Dynamic layer cutset --
-        if (backend == BACKEND_GPU) {
-            string cuda_reason;
-            pareto_frontier = MultiobjEnum::pareto_frontier_dynamic_layer_cutset_cuda(
-                bdd, maximization, problem_type, state_dominance, enumeration_stats, &cuda_reason,
-                gpu_batch_size, gpu_max_prod);
-            if (pareto_frontier == NULL) {
-                cout << "Error - GPU backend requested but coupled enumeration failed";
-                if (!cuda_reason.empty())
-                    cout << ": " << cuda_reason;
-                cout << endl;
-                exit(1);
-            }
-        } else {
-            try {
-                pareto_frontier = MultiobjEnum::pareto_frontier_dynamic_layer_cutset(
-                    bdd, maximization, problem_type, state_dominance, enumeration_stats,
-                    cpu_threads);
-            } catch (const std::exception &e) {
-                cout << "Error - CPU backend enumeration failed: " << e.what() << endl;
-                exit(1);
-            }
-        }
-    } else {
-        cout << "Error - method not recognized" << endl;
-        exit(1);
-    }
-
-    if (pareto_frontier == NULL) {
-        cout << "\nError - pareto frontier not computed" << endl;
-        exit(1);
-    }
-    const clock_t pareto_cpu_elapsed = clock() - pareto_cpu_begin;
-    const double pareto_wall_enumeration_s =
-        std::chrono::duration_cast<std::chrono::duration<double>>(WallClock::now() -
-                                                                  pareto_wall_begin)
-            .count();
-
-    pareto_frontier->sort_lexicographic_ascending();
-
-    if (save_frontier) {
-        string save_error;
-        if (!write_frontier_gzip_csv(pareto_frontier, frontier_out_path, &save_error)) {
-            cout << "Error - failed to save frontier to '" << frontier_out_path << "'";
-            if (!save_error.empty()) {
-                cout << ": " << save_error;
-            }
-            cout << endl;
-            exit(1);
-        }
-    }
-
-    // Run-level summary assembled in main for reporting/output only.
-    DDStats run_summary;
-    run_summary.original_width = original_width;
-    run_summary.reduced_width = reduced_width;
-    run_summary.original_num_nodes = original_num_nodes;
-    run_summary.reduced_num_nodes = reduced_num_nodes;
-    run_summary.max_num_nodes_per_layer = layer_sizes;
-    run_summary.max_num_in_arcs = max_num_in_arcs;
-    run_summary.total_num_in_arcs = total_num_in_arcs;
-
-    enumeration_stats->num_solutions = pareto_frontier->get_num_sols();
-    enumeration_stats->timing.cpu_read_s = instance_read_cpu_s;
-    enumeration_stats->timing.wall_read_s = instance_read_wall_s;
-    enumeration_stats->timing.cpu_compile_s = ((double)compilation_cpu_elapsed) / CLOCKS_PER_SEC;
-    enumeration_stats->timing.cpu_enumeration_s = ((double)pareto_cpu_elapsed) / CLOCKS_PER_SEC;
-    enumeration_stats->timing.cpu_total_s =
-        enumeration_stats->timing.cpu_read_s + enumeration_stats->timing.cpu_compile_s +
-        enumeration_stats->timing.cpu_enumeration_s;
-    enumeration_stats->timing.wall_compile_s = compilation_wall_s;
-    enumeration_stats->timing.wall_enumeration_s = pareto_wall_enumeration_s;
-    enumeration_stats->timing.wall_total_s = instance_read_wall_s + compilation_wall_s +
-        pareto_wall_enumeration_s;
-    enumeration_stats->timing.finalize(backend == BACKEND_GPU);
-    enumeration_stats->cpu_mem_peak_bytes = get_cpu_peak_memory_bytes();
-
-    print_and_save_run_summary(options, enumeration_stats, run_summary, pareto_frontier);
-
     return 0;
 }
