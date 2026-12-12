@@ -116,22 +116,15 @@ int main(int argc, char *argv[]) {
         // Construct BDD
         KnapsackBDDConstructor bddCons(&inst);
         bdd = bddCons.generate_exact();
-        // obj_coeffs = inst.obj_coeffs;
 
         original_width = bdd->get_width();
         original_num_nodes = bdd->get_num_nodes();
-
-        // cout << "Original width: " << original_width << " - number of nodes: " <<
-        // original_num_nodes << endl;
 
         // Reduce BDD
         BDDAlg::reduce(bdd);
 
         reduced_width = bdd->get_width();
         reduced_num_nodes = bdd->get_num_nodes();
-
-        // cout << "Reduced width: " << reduced_width << " - number of nodes: " << reduced_num_nodes
-        // << endl;
 
         // Update node weights
         bddCons.update_node_weights(bdd);
@@ -141,17 +134,12 @@ int main(int argc, char *argv[]) {
 
         reduced_width = bdd->get_width();
         reduced_num_nodes = bdd->get_num_nodes();
-
-        // cout << "Reduced-2 width: " << reduced_width << " - number of nodes: " <<
-        // reduced_num_nodes << endl;
 
         // Update node weights
         bddCons.update_node_weights(bdd);
         layer_sizes = compute_layer_sizes(bdd);
         max_num_in_arcs = bdd->get_max_num_in_arcs();
         total_num_in_arcs = bdd->get_total_num_in_arcs();
-
-        //        bdd->print();
     }
 
     // --- Set Packing ---
@@ -324,21 +312,12 @@ int main(int argc, char *argv[]) {
                                           WallClock::now() - compilation_wall_begin)
                                           .count();
 
-    // cout << "\nBDD Info:\n";
-    // cout << "\tOriginal width: " << original_width << endl;
-    // cout << "\tOriginal number of nodes: " << original_num_nodes << endl;
-    // cout << "\n\tReduced width: " << reduced_width << endl;
-    // cout << "\tReduced number of nodes: " << reduced_num_nodes << endl;
-    // cout << "\n\tBDD compilation total time: " <<
-    // ((double)compilation_cpu_elapsed)/CLOCKS_PER_SEC << endl;
-
     // Initialize enumeration stats
     // Solver-owned stats populated during frontier enumeration.
     EnumerationStats *enumeration_stats = new EnumerationStats;
     enumeration_stats->profile = options.profile;
 
     // Compute pareto frontier based on methodology
-    // cout << "\n\nComputing pareto frontier..." << endl;
     ParetoFrontier *pareto_frontier = NULL;
     const WallClock::time_point pareto_wall_begin = WallClock::now();
     const clock_t pareto_cpu_begin = clock();
@@ -428,34 +407,6 @@ int main(int argc, char *argv[]) {
             exit(1);
         }
     }
-
-    // cout << "\nPareto frontier: " << endl;
-    // cout << "\tNumber of solutions: " << pareto_frontier->get_num_sols() << endl;
-    // cout << "\n\tBDD time: " << ((double)compilation_cpu_elapsed)/CLOCKS_PER_SEC << endl;
-    // cout << "\tPareto time: " << ((double)pareto_cpu_elapsed)/CLOCKS_PER_SEC << endl;
-    // cout << "\tTotal time: " << (((double)(compilation_cpu_elapsed +
-    // pareto_cpu_elapsed))/CLOCKS_PER_SEC) << endl; cout << endl;
-
-    // cout << "\n\nPareto frontier: " << endl;
-    // pareto_frontier->print();
-    // cout << endl;
-
-    // // Statistics file
-    // ofstream stats("stats.txt", ios::app);
-    // stats << argv[1];
-    // stats << "\t" << problem_type;
-    // stats << "\t" << NOBJS;
-    // stats << "\t" << method;
-    // stats << "\t" << pareto_frontier->get_num_sols();
-    // stats << "\t" << original_width;
-    // stats << "\t" << original_num_nodes;
-    // stats << "\t" << reduced_width;
-    // stats << "\t" << reduced_num_nodes;
-    // stats << "\t" << ((double)compilation_cpu_elapsed)/CLOCKS_PER_SEC;
-    // stats << "\t" << ((double)pareto_cpu_elapsed)/CLOCKS_PER_SEC;
-    // stats << "\t" << (((double)(compilation_cpu_elapsed + pareto_cpu_elapsed))/CLOCKS_PER_SEC);
-    // stats << endl;
-    // stats.close();
 
     // Run-level summary assembled in main for reporting/output only.
     DDStats run_summary;

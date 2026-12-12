@@ -29,8 +29,7 @@ struct PackedMDDLayer {
     // edge_src indices refer to nodes in layer-1.
     int td_num_edges;
     thrust::device_vector<int> td_in_edge_offsets;
-    thrust::device_vector<int> d_edge_src; // renamed to keep compiler happy if we had collision,
-                                           // but let's keep original names:
+    thrust::device_vector<int> d_edge_src;
     thrust::device_vector<int> td_edge_src;
     thrust::device_vector<ObjType> td_edge_weights;
 

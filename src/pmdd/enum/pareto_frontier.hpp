@@ -198,19 +198,6 @@ inline void ParetoFrontier::merge(const ParetoFrontier &frontier) {
                 break;
 
             } else if (dominates) {
-                // // if foreign solution dominates, replace current solution
-                // must_add = false;
-                // std::copy(frontier.sols.begin()+j, frontier.sols.begin()+j+NOBJS, &sols[i]);
-                // // search for domination in the remaining part of the array
-                // for (int k = i+NOBJS; k < end; k += NOBJS) {
-                //     if (sols[k] != DOMINATED) {
-                //         if (AdominatesB<NOBJS>(&frontier.sols[j], &sols[k])) {
-                //            sols[k] = DOMINATED;
-                //         }
-                //     }
-                // }
-                // break;
-
                 // if foreign solution dominates, check if replacement is necessary
                 if (must_add) {
                     // solution has not been added - just replace current iterate
@@ -240,8 +227,6 @@ inline void ParetoFrontier::merge(const ParetoFrontier &frontier) {
 inline void ParetoFrontier::merge(const ParetoFrontier &frontier, const ObjType *shift) {
     // A common shift preserves dominance, so the same fixed bound applies here.
     int end = sols.size();
-    // if current solution set was modified
-    // bool modified = false;
     // add each solution from frontier set
     bool must_add;
     bool dominates;
@@ -270,19 +255,6 @@ inline void ParetoFrontier::merge(const ParetoFrontier &frontier, const ObjType 
                 break;
 
             } else if (dominates) {
-                // // if foreign solution dominates, replace current solution
-                // must_add = false;
-                // std::copy(aux, aux+NOBJS, &sols[i]);
-                // // search for domination in the remaining part of the array
-                // for (int k = i+NOBJS; k < end; k += NOBJS) {
-                //     if (sols[k] != DOMINATED) {
-                //         if (AdominatesB<NOBJS>(aux, &sols[k])) {
-                //            sols[k] = DOMINATED;
-                //         }
-                //     }
-                // }
-                // break;
-
                 // if foreign solution dominates, check if replacement is necessary
                 if (must_add) {
                     // solution has not been added - just replace current iterate
@@ -291,7 +263,6 @@ inline void ParetoFrontier::merge(const ParetoFrontier &frontier, const ObjType 
                 } else {
                     // if already added, mark array as "to erase"
                     sols[i] = DOMINATED;
-                    // modified = true;
                 }
             }
         }
@@ -300,9 +271,7 @@ inline void ParetoFrontier::merge(const ParetoFrontier &frontier, const ObjType 
             sols.insert(sols.end(), aux, aux + NOBJS);
         }
     }
-    // if (modified) {
     remove_empty();
-    //}
 }
 
 //
