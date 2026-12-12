@@ -10,6 +10,9 @@
 const long long DEFAULT_GPU_BATCH_SIZE = 20000000LL;
 const long long DEFAULT_GPU_MAX_PROD = 625000LL;
 
+// Numeric IDs are part of the CLI and stats output.
+enum ProblemType { PROBLEM_KNAPSACK = 1, PROBLEM_SET_PACKING = 2, PROBLEM_TSP = 3 };
+enum Method { METHOD_TOPDOWN = 1, METHOD_BOTTOMUP = 2, METHOD_COUPLED = 3 };
 enum Backend { BACKEND_CPU = 0, BACKEND_GPU = 1 };
 
 struct CliOptions {

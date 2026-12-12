@@ -43,6 +43,9 @@ long long get_cpu_peak_memory_bytes();
  * -------------------------------------------------------------
  */
 
+// Coupled enumeration favors top-down expansion by weighting bottom-up work more heavily.
+constexpr double BOTTOMUP_SCORE_WEIGHT = 1.5;
+
 const int INF_WIDTH = -1;                        // infinite width
 const int INF = std::numeric_limits<int>::max(); // infinite *
 

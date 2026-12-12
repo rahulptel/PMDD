@@ -19,7 +19,9 @@ struct MDD;
 struct BDD;
 struct ParetoFrontier;
 
-// Flat representation of one MDD layer's connectivity, on device.
+// Both diagram types index edges for node i by [in_edge_offsets[i], in_edge_offsets[i+1]).
+// Edge e reads the adjacent layer's frontier at edge_src[e] and adds the
+// NOBJS weights starting at e * NOBJS. Bottom-up traversal reverses the arcs.
 struct PackedMDDLayer {
     int num_nodes;
 
@@ -120,6 +122,7 @@ inline bool sample_gpu_memory_peak(std::string *reason, const long long baseline
 int compute_expansion_score(const thrust::device_vector<int> &offsets,
                             const thrust::device_vector<int> &arc_counts, int num_nodes);
 
+// Frontier offsets count points. Multiply by NOBJS to index the flat point arrays.
 bool expand_layer_frontiers(
     const thrust::device_vector<int> &in_edge_offsets, const thrust::device_vector<int> &edge_src,
     const thrust::device_vector<ObjType> &edge_weights, int num_edges, int next_nodes,

@@ -2,6 +2,7 @@
 // CPU State Dominance and Completion Filters - Implementation
 // ----------------------------------------------------------
 
+#include "../../util/cli_parser.hpp"
 #include "cpu_helpers.hpp"
 #include "cpu_wrappers.hpp"
 
@@ -12,10 +13,10 @@
 void filter_dominance_cpu(BDD *bdd, const int layer, const int problem_type,
                           const int state_dominance, EnumerationStats *stats) {
     (void)state_dominance;
-    if (problem_type == 1) {
+    if (problem_type == PROBLEM_KNAPSACK) {
         // Knapsack
         filter_dominance_knapsack_cpu(bdd, layer, stats);
-    } else if (problem_type == 2) {
+    } else if (problem_type == PROBLEM_SET_PACKING) {
         // Set packing
         filter_dominance_setpacking_cpu(bdd, layer, stats);
     }

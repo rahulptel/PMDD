@@ -1,5 +1,5 @@
 // ----------------------------------------------------------
-// CUDA Coupled (Dynamic Layer Cutset) Enumeration for MDD
+// CUDA Coupled (Dynamic Layer Cutset) Enumeration for BDD and MDD
 // ----------------------------------------------------------
 
 #include "enum_types.cuh"
@@ -347,8 +347,8 @@ bool merge_clean_points_into_frontier(thrust::device_vector<ObjType> &frontier, 
 } // anonymous namespace
 
 // ---------------------------------------------------------------
-// expand_layer_frontiers: runs expansion kernels for one MDD layer.
-// Works identically for top-down and bottom-up.
+// Pair prefixes and suffixes only at the same cutset node. Batch the
+// Cartesian products and merge surviving points into one global frontier.
 // ---------------------------------------------------------------
 
 ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,

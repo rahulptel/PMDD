@@ -2,6 +2,7 @@
 // CUDA enumeration public entry points & orchestration
 // ----------------------------------------------------------
 
+#include "../../util/cli_parser.hpp"
 #include "../../mdd/mdd.hpp"
 #include "../multiobj_enum.hpp"
 #include "cuda_wrappers.hpp"
@@ -88,6 +89,8 @@ ParetoFrontier *coupled_cuda_enumerate(MDD *mdd, EnumerationStats *stats, std::s
 // MDD Packing Helper Implementation
 // ----------------------------------------------------------
 
+// Group arcs by the node receiving points in each traversal direction.
+// Coupled enumeration also needs the reverse traversal from the terminal.
 void pack_mdd_layers(MDD *mdd, std::vector<PackedMDDLayer> &packed, bool pack_bottom_up,
                      bool pack_heuristic, EnumerationStats *stats) {
     const int num_layers = mdd->num_layers;
@@ -452,10 +455,10 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
             d_bu_offsets.swap(next_offsets);
             d_bu_points.swap(next_points);
 
-            // Compute layer value on GPU (with 1.5x multiplier)
+            // Apply the weight once to the layer total before truncating to int.
             {
                 ScopedWallTimer score_timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
-                bottomup_score = 1.5 * compute_expansion_score(
+                bottomup_score = BOTTOMUP_SCORE_WEIGHT * compute_expansion_score(
                                        d_bu_offsets, packed[layer_bu].in_arc_counts, num_nodes);
             }
         }
@@ -477,7 +480,7 @@ void pack_bdd_layers(BDD *bdd, std::vector<PackedBDDLayer> &packed, bool pack_bo
 
     const int first_arc_type = maximization ? 1 : 0;
     const int second_arc_type = maximization ? 0 : 1;
-    const bool pack_knapsack_meta = (problem_type == 1 && state_dominance > 0);
+    const bool pack_knapsack_meta = (problem_type == PROBLEM_KNAPSACK && state_dominance > 0);
 
     const auto pack_begin = std::chrono::steady_clock::now();
 
@@ -801,10 +804,10 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
             d_bu_offsets.swap(next_offsets);
             d_bu_points.swap(next_points);
 
-            // Compute layer value on GPU (with 1.5x multiplier)
+            // Apply the weight once to the layer total before truncating to int.
             {
                 ScopedWallTimer score_timer(stats != NULL ? &stats->timing.wall_direction_score_s : NULL);
-                bottomup_score = 1.5 * compute_expansion_score(
+                bottomup_score = BOTTOMUP_SCORE_WEIGHT * compute_expansion_score(
                                        d_bu_offsets, packed[layer_bu].in_arc_counts, num_nodes);
             }
         }

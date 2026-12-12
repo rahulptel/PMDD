@@ -24,7 +24,9 @@ using namespace std;
 //
 class ParetoFrontier {
   public:
-    // (Flat) array of solutions
+    // Point i occupies NOBJS consecutive entries starting at i * NOBJS.
+    // During pruning, DOMINATED in the first entry marks a point for removal.
+    // Compact with remove_empty() before using the size as a live point count.
     vector<ObjType> sols;
 
     // Add element to set
@@ -92,8 +94,8 @@ class ParetoFrontierManager {
         }
     }
 
-    // Request pareto frontier
-    ParetoFrontier *request() {
+    // The caller owns the empty frontier until it is released back to the pool.
+    ParetoFrontier *acquire() {
         if (frontiers.empty()) {
             return new ParetoFrontier;
         }
@@ -103,8 +105,8 @@ class ParetoFrontierManager {
         return f;
     }
 
-    // Return frontier to allocation
-    void deallocate(ParetoFrontier *frontier) { frontiers.push_back(frontier); }
+    // Keep the allocation for reuse. Only pooled frontiers are deleted by the manager.
+    void release(ParetoFrontier *frontier) { frontiers.push_back(frontier); }
 
     // Preallocated array set
     vector<ParetoFrontier *> frontiers;

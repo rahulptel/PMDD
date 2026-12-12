@@ -37,28 +37,28 @@
 
 using namespace std;
 
-static vector<long> compute_bdd_max_num_nodes_per_layer(const BDD *bdd) {
-    vector<long> max_num_nodes_per_layer;
+static vector<long> compute_bdd_layer_sizes(const BDD *bdd) {
+    vector<long> layer_sizes;
     if (bdd == NULL) {
-        return max_num_nodes_per_layer;
+        return layer_sizes;
     }
-    max_num_nodes_per_layer.reserve(bdd->num_layers);
+    layer_sizes.reserve(bdd->num_layers);
     for (int l = 0; l < bdd->num_layers; ++l) {
-        max_num_nodes_per_layer.push_back(static_cast<long>(bdd->layers[l].size()));
+        layer_sizes.push_back(static_cast<long>(bdd->layers[l].size()));
     }
-    return max_num_nodes_per_layer;
+    return layer_sizes;
 }
 
-static vector<long> compute_mdd_max_num_nodes_per_layer(const MDD *mdd) {
-    vector<long> max_num_nodes_per_layer;
+static vector<long> compute_mdd_layer_sizes(const MDD *mdd) {
+    vector<long> layer_sizes;
     if (mdd == NULL) {
-        return max_num_nodes_per_layer;
+        return layer_sizes;
     }
-    max_num_nodes_per_layer.reserve(mdd->num_layers);
+    layer_sizes.reserve(mdd->num_layers);
     for (int l = 0; l < mdd->num_layers; ++l) {
-        max_num_nodes_per_layer.push_back(static_cast<long>(mdd->layers[l].size()));
+        layer_sizes.push_back(static_cast<long>(mdd->layers[l].size()));
     }
-    return max_num_nodes_per_layer;
+    return layer_sizes;
 }
 
 //
@@ -101,7 +101,7 @@ int main(int argc, char *argv[]) {
     long int reduced_num_nodes;
     long int max_num_in_arcs = 0;
     long int total_num_in_arcs = 0;
-    vector<long> max_num_nodes_per_layer;
+    vector<long> layer_sizes;
 
     // Read problem instance and construct BDD
     BDD *bdd = NULL;
@@ -112,7 +112,7 @@ int main(int argc, char *argv[]) {
     clock_t compilation_cpu_begin = 0;
 
     // --- Knapsack ---
-    if (problem_type == 1) {
+    if (problem_type == PROBLEM_KNAPSACK) {
 
         // Read instance
         const auto read_wall_begin = WallClock::now();
@@ -158,7 +158,7 @@ int main(int argc, char *argv[]) {
 
         // Update node weights
         bddCons.update_node_weights(bdd);
-        max_num_nodes_per_layer = compute_bdd_max_num_nodes_per_layer(bdd);
+        layer_sizes = compute_bdd_layer_sizes(bdd);
         max_num_in_arcs = bdd->get_max_num_in_arcs();
         total_num_in_arcs = bdd->get_total_num_in_arcs();
 
@@ -166,7 +166,7 @@ int main(int argc, char *argv[]) {
     }
 
     // --- Set Packing ---
-    else if (problem_type == 2) {
+    else if (problem_type == PROBLEM_SET_PACKING) {
 
         // read instance
         const auto read_wall_begin = WallClock::now();
@@ -189,13 +189,13 @@ int main(int argc, char *argv[]) {
 
         reduced_width = bdd->get_width();
         reduced_num_nodes = bdd->get_num_nodes();
-        max_num_nodes_per_layer = compute_bdd_max_num_nodes_per_layer(bdd);
+        layer_sizes = compute_bdd_layer_sizes(bdd);
         max_num_in_arcs = bdd->get_max_num_in_arcs();
         total_num_in_arcs = bdd->get_total_num_in_arcs();
     }
 
     // --- TSP ---
-    else if (problem_type == 3) {
+    else if (problem_type == PROBLEM_TSP) {
         // Read instance
         const auto read_wall_begin = WallClock::now();
         const clock_t read_cpu_begin = clock();
@@ -211,7 +211,7 @@ int main(int argc, char *argv[]) {
         MDDTSPConstructor mddCons(&inst);
         MDD *mdd = mddCons.generate_exact();
         assert(mdd != NULL);
-        const vector<long> mdd_max_num_nodes_per_layer = compute_mdd_max_num_nodes_per_layer(mdd);
+        const vector<long> mdd_layer_sizes = compute_mdd_layer_sizes(mdd);
         long mdd_max_num_in_arcs = mdd->get_max_num_in_arcs();
         long mdd_total_num_in_arcs = mdd->get_total_num_in_arcs();
 
@@ -230,7 +230,7 @@ int main(int argc, char *argv[]) {
         enumeration_stats->profile = options.profile;
         ParetoFrontier *pareto_frontier = NULL;
 
-        if (method == 1) { // Top-down
+        if (method == METHOD_TOPDOWN) { // Top-down
             if (backend == BACKEND_GPU) {
                 string cuda_reason;
                 pareto_frontier = MultiobjEnum::pareto_frontier_topdown_cuda(
@@ -251,7 +251,7 @@ int main(int argc, char *argv[]) {
                     exit(1);
                 }
             }
-        } else if (method == 3) { // Coupled
+        } else if (method == METHOD_COUPLED) { // Coupled
             if (backend == BACKEND_GPU) {
                 string cuda_reason;
                 pareto_frontier = MultiobjEnum::pareto_frontier_dynamic_layer_cutset_cuda(
@@ -303,7 +303,7 @@ int main(int argc, char *argv[]) {
         run_summary.reduced_width = -1;
         run_summary.original_num_nodes = -1;
         run_summary.reduced_num_nodes = -1;
-        run_summary.max_num_nodes_per_layer = mdd_max_num_nodes_per_layer;
+        run_summary.max_num_nodes_per_layer = mdd_layer_sizes;
         run_summary.max_num_in_arcs = mdd_max_num_in_arcs;
         run_summary.total_num_in_arcs = mdd_total_num_in_arcs;
 
@@ -354,7 +354,7 @@ int main(int argc, char *argv[]) {
     const WallClock::time_point pareto_wall_begin = WallClock::now();
     const clock_t pareto_cpu_begin = clock();
 
-    if (method == 1) {
+    if (method == METHOD_TOPDOWN) {
         // -- Optimal BFS algorithm: top-down --
         if (backend == BACKEND_GPU) {
             string cuda_reason;
@@ -379,7 +379,7 @@ int main(int argc, char *argv[]) {
                 exit(1);
             }
         }
-    } else if (method == 2) {
+    } else if (method == METHOD_BOTTOMUP) {
         // -- Optimal BFS algorithm: bottom-up --
         if (backend == BACKEND_GPU) {
             cout << "Error - GPU backend is unsupported for method 2." << endl;
@@ -387,7 +387,7 @@ int main(int argc, char *argv[]) {
         }
         pareto_frontier = MultiobjEnum::pareto_frontier_bottomup(
             bdd, maximization, problem_type, state_dominance, enumeration_stats, cpu_threads);
-    } else if (method == 3) {
+    } else if (method == METHOD_COUPLED) {
         // -- Dynamic layer cutset --
         if (backend == BACKEND_GPU) {
             string cuda_reason;
@@ -474,7 +474,7 @@ int main(int argc, char *argv[]) {
     run_summary.reduced_width = reduced_width;
     run_summary.original_num_nodes = original_num_nodes;
     run_summary.reduced_num_nodes = reduced_num_nodes;
-    run_summary.max_num_nodes_per_layer = max_num_nodes_per_layer;
+    run_summary.max_num_nodes_per_layer = layer_sizes;
     run_summary.max_num_in_arcs = max_num_in_arcs;
     run_summary.total_num_in_arcs = total_num_in_arcs;
 

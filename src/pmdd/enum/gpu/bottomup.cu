@@ -1,5 +1,5 @@
 // ----------------------------------------------------------
-// CUDA layer expansion for MDD top-down/bottom-up passes
+// Shared BDD/MDD layer expansion and bottom-up entry points
 // ----------------------------------------------------------
 
 #include "enum_types.cuh"
@@ -236,7 +236,7 @@ __global__ void compute_layer_score_kernel(const int *offsets, const int *arc_co
 } // anonymous namespace
 
 // ---------------------------------------------------------------
-// expand_layer_frontiers: runs expansion kernels for one MDD layer.
+// Expand one BDD or MDD layer using arcs packed in traversal order.
 // Works identically for top-down and bottom-up.
 // ---------------------------------------------------------------
 bool expand_layer_frontiers(
@@ -314,6 +314,8 @@ bool expand_layer_frontiers(
         *std_candidates_out = population_std_from_device_counts(d_cand_counts);
     }
 
+    // Keep each destination's candidates together for dominance checks.
+    // A single destination can therefore exceed the batch limit.
     if (total_candidates > max_candidate_points_per_batch) {
         thrust::host_vector<int> h_in_edge_offsets = in_edge_offsets;
         thrust::host_vector<int> h_edge_offsets = d_edge_offsets;

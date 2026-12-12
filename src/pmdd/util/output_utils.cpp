@@ -277,7 +277,7 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
     out << "},";
 
     out << "\"structure\":{";
-    out << "\"is_tsp_branch\":" << (opts.problem_type == 3 ? "true" : "false") << ",";
+    out << "\"is_tsp_branch\":" << (opts.problem_type == PROBLEM_TSP ? "true" : "false") << ",";
     out << "\"postprocess_sort_applied\":true,";
     out << "\"original_width\":" << record.original_width << ",";
     out << "\"reduced_width\":" << record.reduced_width << ",";
@@ -343,7 +343,7 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
 
 void print_and_save_run_summary(const CliOptions &opts, const EnumerationStats *enumeration_stats,
                                 const DDStats &run_summary, const ParetoFrontier *pareto_frontier) {
-    if (opts.problem_type == 3) {
+    if (opts.problem_type == PROBLEM_TSP) {
         const double cpu_total_s = enumeration_stats != NULL ? enumeration_stats->timing.cpu_total_s : 0.0;
         const double cpu_compile_s =
             enumeration_stats != NULL ? enumeration_stats->timing.cpu_compile_s : 0.0;

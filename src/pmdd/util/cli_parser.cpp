@@ -200,7 +200,7 @@ bool parse_cli_args(int argc, char *argv[], CliOptions *out, string *error) {
     opts.method = atoi(argv[3]);
     opts.state_dominance = atoi(argv[4]);
 
-    if (opts.problem_type < 1 || opts.problem_type > 3) {
+    if (opts.problem_type < PROBLEM_KNAPSACK || opts.problem_type > PROBLEM_TSP) {
         if (error != NULL) {
             *error = "Error - invalid problem type '" + string(argv[2]) +
                      "'. Valid problem types are 1 (knapsack), 2 (set packing), 3 (TSP).";
@@ -480,7 +480,8 @@ bool parse_cli_args(int argc, char *argv[], CliOptions *out, string *error) {
 #endif
     }
 
-    if (opts.backend == BACKEND_GPU && opts.method != 1 && opts.method != 3) {
+    if (opts.backend == BACKEND_GPU && opts.method != METHOD_TOPDOWN &&
+        opts.method != METHOD_COUPLED) {
         if (error != NULL) {
             *error =
                 "Error - GPU backend is unsupported for method " + to_string(opts.method) + ".";

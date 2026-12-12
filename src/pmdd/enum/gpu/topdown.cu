@@ -1,7 +1,8 @@
 // ----------------------------------------------------------
-// CUDA Top-Down Enumeration - Implementation
+// BDD top-down enumeration and BDD/MDD top-down layer entry points
 // ----------------------------------------------------------
 
+#include "../../util/cli_parser.hpp"
 #include "enum_types.cuh"
 
 #include <algorithm>
@@ -505,7 +506,7 @@ void MultiobjEnum::filter_dominance_cuda(BDD *bdd, const int layer, const int pr
     if (state_dominance <= 0) {
         return;
     }
-    if (problem_type == 1) {
+    if (problem_type == PROBLEM_KNAPSACK) {
         filter_dominance_knapsack_cuda(bdd, layer, stats);
         return;
     }
@@ -564,7 +565,7 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
     std::vector<PackedBDDLayer> packed_layers;
     pack_bdd_layers(bdd, packed_layers, false, false, problem_type, state_dominance, maximization,
                     stats);
-    const bool pack_knapsack_meta = (problem_type == 1 && state_dominance > 0);
+    const bool pack_knapsack_meta = (problem_type == PROBLEM_KNAPSACK && state_dominance > 0);
 
     ScopedWallTimer init_timer(stats != NULL ? &stats->timing.wall_frontier_init_s : NULL);
     thrust::host_vector<int> h_prev_sizes(root_nodes, 0);
@@ -994,6 +995,8 @@ ParetoFrontier *enumerate_bdd_topdown(BDD *bdd, bool maximization, const int pro
 // MDD GPU Top-Down Layer Expansion Wrapper
 // ---------------------------------------------------------------
 
+// Both wrappers use the shared expansion in bottomup.cu. Incoming arcs
+// group shifted source points by destination for node-local dominance checks.
 bool topdown_expand_mdd_layer(
     const PackedMDDLayer &packed_layer, const thrust::device_vector<int> &d_prev_offsets,
     const thrust::device_vector<ObjType> &d_prev_points, thrust::device_vector<int> &d_next_sizes,

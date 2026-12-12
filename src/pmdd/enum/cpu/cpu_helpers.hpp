@@ -30,8 +30,9 @@ struct CpuTopdownTileTask {
     size_t local_end;
 };
 
+// Parallel workers bypass the shared pool because it is not synchronized.
 inline ParetoFrontier *request_frontier(ParetoFrontierManager *mgmr, const bool parallel_mode) {
-    return parallel_mode ? new ParetoFrontier : mgmr->request();
+    return parallel_mode ? new ParetoFrontier : mgmr->acquire();
 }
 
 inline void recycle_frontier(ParetoFrontierManager *mgmr, ParetoFrontier *frontier,
@@ -42,7 +43,7 @@ inline void recycle_frontier(ParetoFrontierManager *mgmr, ParetoFrontier *fronti
     if (parallel_mode) {
         delete frontier;
     } else {
-        mgmr->deallocate(frontier);
+        mgmr->release(frontier);
     }
 }
 
@@ -374,9 +375,9 @@ void expand_layer_topdown_mdd_cpu(MDD *mdd, const int l, ParetoFrontierManager *
 void expand_layer_bottomup_mdd_cpu(MDD *mdd, const int l, ParetoFrontierManager *mgmr,
                                    const bool parallel_mode, const int threads);
 
-int topdown_layer_value(BDD *bdd, Node *node);
-int bottomup_layer_value(BDD *bdd, Node *node);
-int topdown_layer_value(MDD *mdd, MDDNode *node);
-int bottomup_layer_value(MDD *mdd, MDDNode *node);
+int topdown_expansion_score(BDD *bdd, Node *node);
+int bottomup_expansion_score(BDD *bdd, Node *node);
+int topdown_expansion_score(MDD *mdd, MDDNode *node);
+int bottomup_expansion_score(MDD *mdd, MDDNode *node);
 
 #endif // CPU_HELPERS_HPP_
