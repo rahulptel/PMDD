@@ -37,26 +37,15 @@
 
 using namespace std;
 
-static vector<long> compute_bdd_layer_sizes(const BDD *bdd) {
+template <typename DD>
+static vector<long> compute_layer_sizes(const DD *dd) {
     vector<long> layer_sizes;
-    if (bdd == NULL) {
+    if (dd == NULL) {
         return layer_sizes;
     }
-    layer_sizes.reserve(bdd->num_layers);
-    for (int l = 0; l < bdd->num_layers; ++l) {
-        layer_sizes.push_back(static_cast<long>(bdd->layers[l].size()));
-    }
-    return layer_sizes;
-}
-
-static vector<long> compute_mdd_layer_sizes(const MDD *mdd) {
-    vector<long> layer_sizes;
-    if (mdd == NULL) {
-        return layer_sizes;
-    }
-    layer_sizes.reserve(mdd->num_layers);
-    for (int l = 0; l < mdd->num_layers; ++l) {
-        layer_sizes.push_back(static_cast<long>(mdd->layers[l].size()));
+    layer_sizes.reserve(dd->num_layers);
+    for (int l = 0; l < dd->num_layers; ++l) {
+        layer_sizes.push_back(static_cast<long>(dd->layers[l].size()));
     }
     return layer_sizes;
 }
@@ -158,7 +147,7 @@ int main(int argc, char *argv[]) {
 
         // Update node weights
         bddCons.update_node_weights(bdd);
-        layer_sizes = compute_bdd_layer_sizes(bdd);
+        layer_sizes = compute_layer_sizes(bdd);
         max_num_in_arcs = bdd->get_max_num_in_arcs();
         total_num_in_arcs = bdd->get_total_num_in_arcs();
 
@@ -189,7 +178,7 @@ int main(int argc, char *argv[]) {
 
         reduced_width = bdd->get_width();
         reduced_num_nodes = bdd->get_num_nodes();
-        layer_sizes = compute_bdd_layer_sizes(bdd);
+        layer_sizes = compute_layer_sizes(bdd);
         max_num_in_arcs = bdd->get_max_num_in_arcs();
         total_num_in_arcs = bdd->get_total_num_in_arcs();
     }
@@ -211,7 +200,7 @@ int main(int argc, char *argv[]) {
         MDDTSPConstructor mddCons(&inst);
         MDD *mdd = mddCons.generate_exact();
         assert(mdd != NULL);
-        const vector<long> mdd_layer_sizes = compute_mdd_layer_sizes(mdd);
+        const vector<long> mdd_layer_sizes = compute_layer_sizes(mdd);
         long mdd_max_num_in_arcs = mdd->get_max_num_in_arcs();
         long mdd_total_num_in_arcs = mdd->get_total_num_in_arcs();
 
