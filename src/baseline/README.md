@@ -119,7 +119,7 @@ Run `dd/` on a `.dat` instance:
 
 ```sh
 cd dd
-./multiobj <input-file> <problem-type> <preprocess> <method> <approx-S> <approx-T> <dominance> <n-vars> [variable-order...]
+./multiobj <input-file> <problem-type> <preprocess> <method> <approx-S> <approx-T> <dominance> [--save-stats | --stats-out <path>]
 ```
 
 Problem types are:
@@ -140,8 +140,27 @@ Methods are:
 For example, after compiling with `NUM_OBJS=3`, a TSP run can be started with:
 
 ```sh
-./multiobj <instance-dd.dat> 6 0 1 0 0 1 0
+./multiobj <instance-dd.dat> 6 0 3 0 0 0 --stats-out dd.stats.jsonl
 ```
+
+DD accepts and ignores legacy trailing numeric arguments. TSP always runs
+method 3 and records that method in JSONL. TSP uses problem ID 6 in DD and
+ID 3 in PMDD.
+
+### DD timing
+
+`--save-stats` appends to `<input_stem>.stats.jsonl` in the working directory.
+Use `--stats-out` to keep DD and PMDD records in separate files. DD reports
+PMDD's schema 2 CPU timing fields in `timing.cpu`, `timing.wall`, and
+`metrics`. See the [CPU breakdown](../../kb/cpu-runtime-breakdown.md).
+Convolution is part of the join. Serial DD has no partial merge.
+
+Stdout retains three lines. The second line gives total CPU seconds for
+reading, compilation, and enumeration. On the third line, compilation now
+excludes reading and the last two columns give wall seconds for compilation
+and enumeration. This gives 13 columns for BDDs and 4 for TSP. Older DD
+TSP totals excluded reading and its enumeration column truncated fractional
+seconds.
 
 ## Instance Formats
 

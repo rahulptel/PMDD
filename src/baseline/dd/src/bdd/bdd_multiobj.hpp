@@ -5,6 +5,7 @@
 #ifndef BDD_MULTIOBJ_HPP_
 #define BDD_MULTIOBJ_HPP_
 
+#include "../../../../pmdd/util/timing.hpp"
 #include "../mdd/mdd.hpp"
 #include "../util/util.hpp"
 #include "bdd.hpp"
@@ -15,6 +16,7 @@
 // Multiobjective stats
 //
 struct MultiObjectiveStats {
+    EnumerationTiming timing;
     // Time spent in pareto dominance filtering
     clock_t pareto_dominance_time;
     // Solutions filtered by pareto dominance

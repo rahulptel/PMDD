@@ -9,7 +9,7 @@
 #include "bdd/bdd.hpp"
 #include "bdd/bdd_alg.hpp"
 #include "bdd/bdd_multiobj.hpp"
-#include "util/stats.hpp"
+#include "util/timing_output.hpp"
 #include "util/util.hpp"
 #include "bdd/pareto_frontier.hpp"
 
@@ -48,7 +48,7 @@ int main(int argc, char *argv[])
     if (argc < 8)
     {
         cout << '\n';
-        cout << "Usage: multiobj [input file] [problem type] [preprocess?] [method] [appr-S and T] [dominance]\n";
+        cout << "Usage: multiobj [input file] [problem type] [preprocess?] [method] [appr-S and T] [dominance] [--save-stats | --stats-out <path>]\n";
 
         cout << "\n\twhere:";
 
@@ -85,15 +85,34 @@ int main(int argc, char *argv[])
     bool preprocess = (argv[3][0] == '1');
     int method = atoi(argv[4]);
     bool maximization = true;
-    int approx_S = atoi(argv[5]);
-    int approx_T = atoi(argv[6]);
+    // argv[5] and argv[6] are reserved for the disabled approximation methods.
     int dominance = atoi(argv[7]);
     
-    // For statistical analysis
-    Stats timers;
-    int bdd_compilation_time = timers.register_name("BDD compilation time");
-    int pareto_time = timers.register_name("BDD pareto time");
-    int approx_time = timers.register_name("BDD approximation time");
+    string stats_path;
+    for (int i = 8; i < argc; ++i) {
+        string arg = argv[i];
+        // Older scripts append a variable count and order, which DD ignores.
+        if (!arg.empty() && arg.find_first_not_of("0123456789") == string::npos)
+            continue;
+        if (arg == "--save-stats") {
+            if (stats_path.empty()) {
+                string base = argv[1];
+                base = base.substr(base.find_last_of("/\\") + 1);
+                base = base.substr(0, base.find_last_of('.'));
+                stats_path = (base.empty() ? "stats" : base) + ".stats.jsonl";
+            }
+        } else if (arg == "--stats-out" && i + 1 < argc && argv[i + 1][0]
+                   && string(argv[i + 1]).find("--") != 0) {
+            stats_path = argv[++i];
+        } else {
+            cerr << "Invalid option or missing argument: " << arg << endl;
+            return 1;
+        }
+    }
+
+    MultiObjectiveStats stats;
+    EnumerationTiming &timing = stats.timing;
+    MDD *mdd = NULL;
     long int original_width;
     long int reduced_width;
     long int original_num_nodes;
@@ -102,7 +121,11 @@ int main(int argc, char *argv[])
     // Read problem instance and construct BDD
     BDD *bdd = NULL;
     vector<vector<int>> obj_coeffs;
-    timers.start_timer(bdd_compilation_time);
+    PhaseTimer timer;
+    auto finish_read = [&]() {
+        timer.finish(timing.cpu_read_s, timing.wall_read_s);
+        timer = PhaseTimer();
+    };
 
     // --- Knapsack ---
     if (problem_type == 1)
@@ -111,6 +134,7 @@ int main(int argc, char *argv[])
         // Read instance
         KnapsackInstance inst;
         inst.read(argv[1]);
+        finish_read();
 
         // if (preprocess) {
         //     // Reorder variables
@@ -138,16 +162,6 @@ int main(int argc, char *argv[])
         // Update node weights
         bddCons.update_node_weights(bdd);
 
-        // Compute approximation
-        if (approx_S != 0)
-        {
-            timers.start_timer(approx_time);
-            // BDDMultiObj::approximate_pareto_frontier_bottomup(bdd, approx_S, approx_T);
-            // BDDMultiObj::approximate_pareto_frontier_topdown(bdd, approx_S, approx_T);
-            // BDDMultiObj::approximate_pareto_frontier_topdown_dominance(bdd, approx_S, approx_T);
-            timers.end_timer(approx_time);
-        }
-
         // Reduce BDD
         BDDAlg::reduce(bdd);
 
@@ -168,6 +182,7 @@ int main(int argc, char *argv[])
 
         // read instance
         SetPackingInstance setpack(argv[1]);
+        finish_read();
 
         // create associated independent set instance
         IndepSetInst *inst = setpack.create_indepset_instance();
@@ -191,6 +206,7 @@ int main(int argc, char *argv[])
 
         // read instance
         SetCoveringInstance setcover(argv[1]);
+        finish_read();
 
         // preprocess
         if (preprocess)
@@ -219,6 +235,7 @@ int main(int argc, char *argv[])
         // Read instance
         PortfolioInstance inst;
         inst.read_BDD(argv[1]);
+        finish_read();
 
         // Construct BDD
         PortfolioOptBDDConstructor bddCons(&inst);
@@ -243,6 +260,7 @@ int main(int argc, char *argv[])
 
         AbsValInstance inst;
         inst.read_BDD(argv[1]);
+        finish_read();
 
         AbsValBDDConstructor bddCons(&inst);
         bdd = bddCons.generate_exact();
@@ -262,38 +280,18 @@ int main(int argc, char *argv[])
     else if (problem_type == 6)
     {
 
-        clock_t init_tsp = clock();
-
         // Read instance
         TSPInstance inst;
         inst.read(argv[1]);
+        finish_read();
 
         // Construct MDD
-        clock_t compilation_tsp = clock();
-
         MDDTSPConstructor mddCons(&inst);
-        MDD *mdd = mddCons.generate_exact();
+        mdd = mddCons.generate_exact();
         assert(mdd != NULL);
 
-        compilation_tsp = clock() - compilation_tsp;
-
-        // Generate frontier
-        clock_t frontier_tsp = clock();
-
-        // cout << "\nGenerating frontier..." << endl;
-        MultiObjectiveStats *statsMultiObj = new MultiObjectiveStats;
-        ParetoFrontier *pareto_frontier = BDDMultiObj::pareto_frontier_dynamic_layer_cutset(mdd, statsMultiObj);
-        assert(pareto_frontier != NULL);
-
-        frontier_tsp = clock() - frontier_tsp;
-
-        cout << pareto_frontier->get_num_sols() << endl;
-        cout << (double)(compilation_tsp + frontier_tsp) / CLOCKS_PER_SEC << endl;
-        cout << (double)compilation_tsp / CLOCKS_PER_SEC;
-        cout << "\t" << frontier_tsp / CLOCKS_PER_SEC;
-        cout << endl;
-
-        return 0;
+        // The baseline always uses coupled enumeration for TSP.
+        method = 3;
     }
     else
     {
@@ -301,37 +299,27 @@ int main(int argc, char *argv[])
         exit(1);
     }
 
-    timers.end_timer(bdd_compilation_time);
-
-    // cout << "\nBDD Info:\n";
-    // cout << "\tOriginal width: " << original_width << endl;
-    // cout << "\tOriginal number of nodes: " << original_num_nodes << endl;
-    // cout << "\n\tReduced width: " << reduced_width << endl;
-    // cout << "\tReduced number of nodes: " << reduced_num_nodes << endl;
-    // cout << "\n\tBDD compilation total time: " << timers.get_time(bdd_compilation_time) << endl;
-
-    // Initialize multiobjective stats
-    MultiObjectiveStats *statsMultiObj = new MultiObjectiveStats;
-
-    // Compute pareto frontier based on methodology
-    // cout << "\n\nComputing pareto frontier..." << endl;
+    timer.finish(timing.cpu_compile_s, timing.wall_compile_s);
     ParetoFrontier *pareto_frontier = NULL;
-    timers.start_timer(pareto_time);
-
-    if (method == 1)
+    timer = PhaseTimer();
+    if (problem_type == 6)
+    {
+        pareto_frontier = BDDMultiObj::pareto_frontier_dynamic_layer_cutset(mdd, &stats);
+    }
+    else if (method == 1)
     {
         // -- Optimal BFS algorithm: top-down --
-        pareto_frontier = BDDMultiObj::pareto_frontier_topdown(bdd, maximization, problem_type, dominance, statsMultiObj);
+        pareto_frontier = BDDMultiObj::pareto_frontier_topdown(bdd, maximization, problem_type, dominance, &stats);
     }
     else if (method == 2)
     {
         // -- Optimal BFS algorithm: bottom-up --
-        pareto_frontier = BDDMultiObj::pareto_frontier_bottomup(bdd, maximization, problem_type, dominance, statsMultiObj);
+        pareto_frontier = BDDMultiObj::pareto_frontier_bottomup(bdd, maximization, problem_type, dominance, &stats);
     }
     else if (method == 3)
     {
         // -- Dynamic layer cutset --
-        pareto_frontier = BDDMultiObj::pareto_frontier_dynamic_layer_cutset(bdd, maximization, problem_type, dominance, statsMultiObj);
+        pareto_frontier = BDDMultiObj::pareto_frontier_dynamic_layer_cutset(bdd, maximization, problem_type, dominance, &stats);
     }
 
     if (pareto_frontier == NULL)
@@ -340,57 +328,29 @@ int main(int argc, char *argv[])
         exit(1);
     }
 
-    timers.end_timer(pareto_time);
-
-    double total_time = (timers.get_time(bdd_compilation_time) + timers.get_time(approx_time) + timers.get_time(pareto_time));
-
-    // cout << "\nPareto frontier: " << endl;
-    // cout << "\tNumber of solutions: " << pareto_frontier->get_num_sols() << endl;
-    // cout << "\n\tBDD time: " << timers.get_time(bdd_compilation_time) << endl;
-    // cout << "\tApproximation filtering time: " << timers.get_time(approx_time) << endl;
-    // cout << "\tPareto time: " << timers.get_time(pareto_time) << endl;
-    // cout << "\tTotal time: " << total_time << endl;
-    // cout << endl;
-
-    // cout << "\n\nPareto frontier: " << endl;
-    // pareto_frontier->print();
-    // cout << endl;
-
-    // // Statistics file
-    // ofstream stats("stats.txt", ios::app);
-    // stats << argv[1];
-    // stats << "\t" << problem_type;
-    // stats << "\t" << NOBJS;
-    // stats << "\t" << preprocess;
-    // stats << "\t" << method;
-    // stats << "\t" << approx_S;
-    // stats << "\t" << approx_T;
-    // stats << "\t" << pareto_frontier->get_num_sols();
-    // stats << "\t" << original_width;
-    // stats << "\t" << original_num_nodes;
-    // stats << "\t" << reduced_width;
-    // stats << "\t" << reduced_num_nodes;
-    // stats << "\t" << timers.get_time(bdd_compilation_time);
-    // stats << "\t" << timers.get_time(pareto_time);
-    // stats << "\t" << (timers.get_time(bdd_compilation_time) + timers.get_time(pareto_time));
-    // stats << endl;
-    // stats.close();
+    timer.finish(timing.cpu_enumeration_s, timing.wall_enumeration_s);
+    timing.cpu_total_s = timing.cpu_read_s + timing.cpu_compile_s + timing.cpu_enumeration_s;
+    timing.wall_total_s = timing.wall_read_s + timing.wall_compile_s + timing.wall_enumeration_s;
+    timing.cpu_state_dominance_s = double(stats.pareto_dominance_time) / CLOCKS_PER_SEC;
+    timing.finalize(false);
 
     cout << pareto_frontier->get_num_sols() << endl;
-    cout << (timers.get_time(bdd_compilation_time) + timers.get_time(pareto_time)) << endl;
+    cout << timing.cpu_total_s << endl;
+    if (problem_type != 6) {
+        cout << method << "\t" << dominance << "\t" << original_width << "\t" << reduced_width
+             << "\t" << original_num_nodes << "\t" << reduced_num_nodes << "\t";
+    }
+    cout << timing.cpu_compile_s << "\t" << timing.cpu_enumeration_s;
+    if (problem_type != 6) {
+        cout << "\t" << stats.layer_coupling << "\t" << stats.pareto_dominance_filtered
+             << "\t" << timing.cpu_state_dominance_s;
+    }
+    cout << "\t" << timing.wall_compile_s << "\t" << timing.wall_enumeration_s << endl;
 
-    cout << method;
-    cout << "\t" << dominance;
-    cout << "\t" << original_width;
-    cout << "\t" << reduced_width;
-    cout << "\t" << original_num_nodes;
-    cout << "\t" << reduced_num_nodes;
-    cout << "\t" << timers.get_time(bdd_compilation_time);
-    cout << "\t" << timers.get_time(pareto_time);
-    cout << "\t" << statsMultiObj->layer_coupling;
-    cout << "\t" << statsMultiObj->pareto_dominance_filtered;
-    cout << "\t" << ((double)statsMultiObj->pareto_dominance_time) / CLOCKS_PER_SEC;
-    cout << endl;
-
+    if (!stats_path.empty() && !save_timing(stats_path, argv[1], problem_type, method,
+                                             dominance, pareto_frontier->get_num_sols(), stats)) {
+        cerr << "Failed to write stats to " << stats_path << endl;
+        return 1;
+    }
     return 0;
 }
