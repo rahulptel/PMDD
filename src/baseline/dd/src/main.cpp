@@ -113,10 +113,7 @@ int main(int argc, char *argv[])
     MultiObjectiveStats stats;
     EnumerationTiming &timing = stats.timing;
     MDD *mdd = NULL;
-    long int original_width;
-    long int reduced_width;
-    long int original_num_nodes;
-    long int reduced_num_nodes;
+    DiagramStats dd;
 
     // Read problem instance and construct BDD
     BDD *bdd = NULL;
@@ -146,29 +143,17 @@ int main(int argc, char *argv[])
         bdd = bddCons.generate_exact();
         // obj_coeffs = inst.obj_coeffs;
 
-        original_width = bdd->get_width();
-        original_num_nodes = bdd->get_num_nodes();
-
-        // cout << "Original width: " << original_width << " - number of nodes: " << original_num_nodes << endl;
+        dd.original_width = bdd->get_width();
+        dd.original_num_nodes = bdd->get_num_nodes();
 
         // Reduce BDD
         BDDAlg::reduce(bdd);
-
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
-
-        // cout << "Reduced width: " << reduced_width << " - number of nodes: " << reduced_num_nodes << endl;
 
         // Update node weights
         bddCons.update_node_weights(bdd);
 
         // Reduce BDD
         BDDAlg::reduce(bdd);
-
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
-
-        // cout << "Reduced-2 width: " << reduced_width << " - number of nodes: " << reduced_num_nodes << endl;
 
         // Update node weights
         bddCons.update_node_weights(bdd);
@@ -191,11 +176,9 @@ int main(int argc, char *argv[])
         IndepSetBDDConstructor bddConstructor(inst, setpack.objs);
         bdd = bddConstructor.generate_exact();
 
-        original_width = bdd->get_width();
-        original_num_nodes = bdd->get_num_nodes();
+        dd.original_width = bdd->get_width();
+        dd.original_num_nodes = bdd->get_num_nodes();
 
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
     }
 
     // --- Set Covering ---
@@ -218,14 +201,12 @@ int main(int argc, char *argv[])
         SetCoveringBDDConstructor bddConstructor(&setcover, setcover.objs);
         bdd = bddConstructor.generate_exact();
 
-        original_width = bdd->get_width();
-        original_num_nodes = bdd->get_num_nodes();
+        dd.original_width = bdd->get_width();
+        dd.original_num_nodes = bdd->get_num_nodes();
 
         // Reduce BDD
         // BDDAlg::reduce(bdd);
 
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
     }
 
     // --- Portfolio Optimization ---
@@ -242,14 +223,12 @@ int main(int argc, char *argv[])
         bdd = bddCons.generate_exact();
 
         assert(bdd != NULL);
-        original_width = bdd->get_width();
-        original_num_nodes = bdd->get_num_nodes();
+        dd.original_width = bdd->get_width();
+        dd.original_num_nodes = bdd->get_num_nodes();
 
         // Reduce BDD
         // BDDAlg::reduce(bdd);
 
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
     }
 
     // --- AbsVal ---
@@ -266,14 +245,12 @@ int main(int argc, char *argv[])
         bdd = bddCons.generate_exact();
 
         assert(bdd != NULL);
-        original_width = bdd->get_width();
-        original_num_nodes = bdd->get_num_nodes();
+        dd.original_width = bdd->get_width();
+        dd.original_num_nodes = bdd->get_num_nodes();
 
         // Reduce BDD
         // BDDAlg::reduce(bdd);
 
-        reduced_width = bdd->get_width();
-        reduced_num_nodes = bdd->get_num_nodes();
     }
 
     // --- TSP ---
@@ -299,6 +276,14 @@ int main(int argc, char *argv[])
         exit(1);
     }
 
+    // TSP has no reduction step. Enumeration releases MDD nodes as it goes.
+    if (mdd) {
+        dd.record_layers(mdd);
+        dd.original_width = dd.reduced_width;
+        dd.original_num_nodes = dd.reduced_num_nodes;
+    } else {
+        dd.record_layers(bdd);
+    }
     timer.finish(timing.cpu_compile_s, timing.wall_compile_s);
     ParetoFrontier *pareto_frontier = NULL;
     timer = PhaseTimer();
@@ -333,12 +318,13 @@ int main(int argc, char *argv[])
     timing.wall_total_s = timing.wall_read_s + timing.wall_compile_s + timing.wall_enumeration_s;
     timing.cpu_state_dominance_s = double(stats.pareto_dominance_time) / CLOCKS_PER_SEC;
     timing.finalize(false);
+    stats.cpu_mem_peak_bytes = peak_memory_bytes();
 
     cout << pareto_frontier->get_num_sols() << endl;
     cout << timing.cpu_total_s << endl;
     if (problem_type != 6) {
-        cout << method << "\t" << dominance << "\t" << original_width << "\t" << reduced_width
-             << "\t" << original_num_nodes << "\t" << reduced_num_nodes << "\t";
+        cout << method << "\t" << dominance << "\t" << dd.original_width << "\t" << dd.reduced_width
+             << "\t" << dd.original_num_nodes << "\t" << dd.reduced_num_nodes << "\t";
     }
     cout << timing.cpu_compile_s << "\t" << timing.cpu_enumeration_s;
     if (problem_type != 6) {
@@ -348,7 +334,7 @@ int main(int argc, char *argv[])
     cout << "\t" << timing.wall_compile_s << "\t" << timing.wall_enumeration_s << endl;
 
     if (!stats_path.empty() && !save_timing(stats_path, argv[1], problem_type, method,
-                                             dominance, pareto_frontier->get_num_sols(), stats)) {
+                                             dominance, pareto_frontier->get_num_sols(), stats, dd)) {
         cerr << "Failed to write stats to " << stats_path << endl;
         return 1;
     }

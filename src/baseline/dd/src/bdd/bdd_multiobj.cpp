@@ -4,6 +4,78 @@
 
 #include "bdd_multiobj.hpp"
 #include "bdd_alg.hpp"
+#include <cmath>
+
+static long long candidate_count(Node *node, bool topdown) {
+    long long total = 0;
+    for (int a = 0; a < 2; ++a) {
+        if (topdown) {
+            for (Node *prev : node->prev[a])
+                total += prev->pareto_frontier->get_num_sols();
+        } else if (node->arcs[a]) {
+            total += node->arcs[a]->pareto_frontier_bu->get_num_sols();
+        }
+    }
+    return total;
+}
+
+static long long candidate_count(MDDNode *node, bool topdown) {
+    long long total = 0;
+    if (topdown) {
+        for (MDDArc *arc : node->in_arcs_list)
+            total += arc->tail->pareto_frontier->get_num_sols();
+    } else {
+        for (MDDArc *arc : node->out_arcs_list)
+            total += arc->head->pareto_frontier_bu->get_num_sols();
+    }
+    return total;
+}
+
+struct LayerCounts {
+    long long total = 0;
+    long double squares = 0;
+
+    void add(long long count) {
+        total += count;
+        squares += static_cast<long double>(count) * count;
+    }
+
+    double population_std(size_t n) const {
+        if (!n) return 0.0;
+        long double mean = static_cast<long double>(total) / n;
+        return std::sqrt(std::max(0.0L, squares / n - mean * mean));
+    }
+};
+
+// Expansion recycles the source frontiers, so count candidates before it starts.
+template <class Diagram>
+static void record_candidates(MultiObjectiveStats *stats, Diagram *dd, int l, bool topdown) {
+    if (!stats) return;
+    LayerCounts counts;
+    for (auto node : dd->layers[l])
+        counts.add(candidate_count(node, topdown));
+    if (!stats->std_candidates_per_layer.empty())
+        stats->std_candidates_per_layer[l] = counts.population_std(dd->layers[l].size());
+    stats->work_candidates_total += counts.total;
+    stats->work_candidates_peak = std::max(stats->work_candidates_peak, counts.total);
+    stats->cpu_nodes_expanded += dd->layers[l].size();
+    if (topdown) ++stats->cpu_layers_td;
+    else ++stats->cpu_layers_bu;
+}
+
+template <class Diagram>
+static void record_frontiers(MultiObjectiveStats *stats, Diagram *dd, int l, bool topdown) {
+    if (!stats) return;
+    LayerCounts counts;
+    for (auto node : dd->layers[l]) {
+        ParetoFrontier *frontier = topdown ? node->pareto_frontier : node->pareto_frontier_bu;
+        counts.add(frontier->get_num_sols());
+    }
+    if (!stats->std_frontier_survivors_per_layer.empty())
+        stats->std_frontier_survivors_per_layer[l] = counts.population_std(dd->layers[l].size());
+    stats->record_survivors(counts.total);
+}
+
 
 typedef std::pair<int,int> intpair;
 
@@ -37,9 +109,14 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_topdown(BDD* bdd, bool maximization
 	bdd->get_root()->pareto_frontier->add(zero_array);
 
     
-	ScopedWallTimer propagation(&stats->timing.wall_propagation_td_s);
+	if (stats) {
+		stats->std_candidates_per_layer.assign(bdd->num_layers, 0.0);
+		stats->std_frontier_survivors_per_layer.assign(bdd->num_layers, 0.0);
+	}
 	if (maximization) {
 		for (int l = 1; l < bdd->num_layers; ++l) {
+			record_candidates(stats, bdd, l, true);
+			ScopedWallTimer propagation(&stats->timing.wall_propagation_td_s);
 //			cout << "\tLayer " << l << " - size = " << bdd->layers[l].size() << '\n';
 		
 			// iterate on layers
@@ -63,6 +140,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_topdown(BDD* bdd, bool maximization
 					node->pareto_frontier->merge(*((*prev)->pareto_frontier), (*prev)->weights[0]);
 				}
 			}
+			propagation.stop();
 
 			if (dominance_strategy > 0) {
 				ScopedWallTimer dominance(&stats->timing.wall_state_dominance_s);
@@ -70,6 +148,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_topdown(BDD* bdd, bool maximization
 				BDDMultiObj::filter_dominance(bdd, l, problem_type, dominance_strategy, stats);
                 stats->pareto_dominance_time += clock()-init;
 			}
+			record_frontiers(stats, bdd, l, true);
 				
 			// Deallocate frontier from previous layer
 			for (vector<Node*>::iterator it = bdd->layers[l-1].begin(); it != bdd->layers[l-1].end(); ++it) {
@@ -78,6 +157,8 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_topdown(BDD* bdd, bool maximization
 		}
 	} else {
 		for (int l = 1; l < bdd->num_layers; ++l) {
+			record_candidates(stats, bdd, l, true);
+			ScopedWallTimer propagation(&stats->timing.wall_propagation_td_s);
 			//cout << "\tLayer " << l << " - size = " << bdd->layers[l].size() << '\n';
 		
 			// iterate on layers
@@ -101,6 +182,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_topdown(BDD* bdd, bool maximization
 					node->pareto_frontier->merge(*((*prev)->pareto_frontier), (*prev)->weights[1]);
 				}
 			}
+			propagation.stop();
 
 			if (dominance_strategy > 0) {				
 				ScopedWallTimer dominance(&stats->timing.wall_state_dominance_s);
@@ -108,6 +190,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_topdown(BDD* bdd, bool maximization
 				BDDMultiObj::filter_dominance(bdd, l, problem_type, dominance_strategy, stats);
 				stats->pareto_dominance_time += clock()-init;
 			}
+			record_frontiers(stats, bdd, l, true);
 
 			// Deallocate frontier from previous layer
 			for (vector<Node*>::iterator it = bdd->layers[l-1].begin(); it != bdd->layers[l-1].end(); ++it) {
@@ -115,10 +198,6 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_topdown(BDD* bdd, bool maximization
 			}
 		}		
 	}
-
-	propagation.stop();
-	// State dominance runs inside the layer loop and is accounted for separately.
-	stats->timing.wall_propagation_td_s -= stats->timing.wall_state_dominance_s;
 
     //cout << "Filtering time: " << (double)time_filter/CLOCKS_PER_SEC << endl;
     
@@ -145,10 +224,15 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_bottomup(BDD* bdd, bool maximizatio
 	bdd->get_terminal()->pareto_frontier_bu = mgmr->request();
 	bdd->get_terminal()->pareto_frontier_bu->add(zero_array);
 
-	ScopedWallTimer propagation(stats ? &stats->timing.wall_propagation_bu_s : NULL);
+	if (stats) {
+		stats->std_candidates_per_layer.assign(bdd->num_layers, 0.0);
+		stats->std_frontier_survivors_per_layer.assign(bdd->num_layers, 0.0);
+	}
 
 	if (maximization) {
 		for (int l = bdd->num_layers-2; l >= 0; --l) {
+			record_candidates(stats, bdd, l, false);
+			ScopedWallTimer propagation(stats ? &stats->timing.wall_propagation_bu_s : NULL);
 			// cout << "\tLayer " << l << " - size = " << bdd->layers[l].size();
 			// cout << '\n';
 		
@@ -174,9 +258,13 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_bottomup(BDD* bdd, bool maximizatio
 			for (vector<Node*>::iterator it = bdd->layers[l+1].begin(); it != bdd->layers[l+1].end(); ++it) {
 				mgmr->deallocate( (*it)->pareto_frontier_bu );
 			}
+			propagation.stop();
+			record_frontiers(stats, bdd, l, false);
 		} 
 	} else {
 		for (int l = bdd->num_layers-2; l >= 0; --l) {
+			record_candidates(stats, bdd, l, false);
+			ScopedWallTimer propagation(stats ? &stats->timing.wall_propagation_bu_s : NULL);
 			// cout << "\tLayer " << l << " - size = " << bdd->layers[l].size();
 			// cout << '\n';
 		
@@ -203,10 +291,11 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_bottomup(BDD* bdd, bool maximizatio
 			for (vector<Node*>::iterator it = bdd->layers[l+1].begin(); it != bdd->layers[l+1].end(); ++it) {
 				mgmr->deallocate( (*it)->pareto_frontier_bu );
 			}
+			propagation.stop();
+			record_frontiers(stats, bdd, l, false);
 		} 
 	}
 
-	propagation.stop();
     // Erase memory
 	delete mgmr;
 
@@ -465,6 +554,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(BDD* bdd, bool
 //		if (layer_topdown <= 3) {
 		if (val_topdown <= val_bottomup) {
             // Expand topdown
+			record_candidates(stats, bdd, layer_topdown + 1, true);
 			ScopedWallTimer propagation(&stats->timing.wall_propagation_td_s);
 			expand_layer_topdown(bdd, ++layer_topdown, maximization, mgmr);
 			propagation.stop();
@@ -482,8 +572,10 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(BDD* bdd, bool
 				BDDMultiObj::filter_dominance(bdd, layer_topdown, problem_type, dominance_strategy, stats);
                 stats->pareto_dominance_time += clock()-init;
 			}
+			record_frontiers(stats, bdd, layer_topdown, true);
 		} else {
 			// Expand layer bottomup
+			record_candidates(stats, bdd, layer_bottomup - 1, false);
 			ScopedWallTimer propagation(&stats->timing.wall_propagation_bu_s);
 			expand_layer_bottomup(bdd, --layer_bottomup, maximization, mgmr);
 			propagation.stop();
@@ -493,6 +585,8 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(BDD* bdd, bool
 			for (int i = 0; i < bdd->layers[layer_bottomup].size(); ++i) {
 				val_bottomup += bottomup_layer_value(bdd, bdd->layers[layer_bottomup][i]);
 			}
+			score.stop();
+			record_frontiers(stats, bdd, layer_bottomup, false);
 		}
 
 		// if (layer_topdown != old_topdown && (layer_bottomup - layer_topdown <= 3)) {
@@ -518,16 +612,14 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(BDD* bdd, bool
 	sort(cutset.begin(), cutset.end(), CompareNode());
 
 	sorting.stop();
-	// Compute expected frontier size
-	long int expected_size = 0;
-	for (int i = 0; i < cutset.size(); ++i) {
-		expected_size += cutset[i]->pareto_frontier->get_num_sols() 
-				* cutset[i]->pareto_frontier_bu->get_num_sols(); 
+	stats->cpu_cutset_size = cutset.size();
+	for (auto node : cutset) {
+		stats->work_join_products_total += static_cast<long long>(node->pareto_frontier->get_num_sols())
+				* node->pareto_frontier_bu->get_num_sols();
 	}
-	expected_size = 10000;
 
 	ParetoFrontier* paretoFrontier = new ParetoFrontier;
-	paretoFrontier->sols.reserve( expected_size * NOBJS );
+	paretoFrontier->sols.reserve( 10000 * NOBJS );
 	ScopedWallTimer join(&stats->timing.wall_join_s);
 	ScopedWallTimer convolution(&stats->timing.wall_cutset_convolution_s);
 
@@ -541,6 +633,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(BDD* bdd, bool
 	}
 	convolution.stop();
 	join.stop();
+	stats->record_survivors(paretoFrontier->get_num_sols());
 
 	//cout << "\tdeallocating..." << endl;
     //cout << endl << "Filtering time: " << (double)time_filter/CLOCKS_PER_SEC << endl;
@@ -1778,6 +1871,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(MDD* mdd, Mult
 		// cout << "Layer topdown: " << layer_topdown << " - layer bottomup: " << layer_bottomup << endl;
 		if (val_topdown <= val_bottomup) {
             // Expand topdown
+			record_candidates(stats, mdd, layer_topdown + 1, true);
 			ScopedWallTimer propagation(&stats->timing.wall_propagation_td_s);
 			expand_layer_topdown(mdd, ++layer_topdown, mgmr);
 			propagation.stop();
@@ -1787,8 +1881,11 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(MDD* mdd, Mult
 			for (int i = 0; i < mdd->layers[layer_topdown].size(); ++i) {
 				val_topdown += topdown_layer_value(mdd, mdd->layers[layer_topdown][i]);
 			}
+			score.stop();
+			record_frontiers(stats, mdd, layer_topdown, true);
 		} else {
 			// Expand layer bottomup
+			record_candidates(stats, mdd, layer_bottomup - 1, false);
 			ScopedWallTimer propagation(&stats->timing.wall_propagation_bu_s);
 			expand_layer_bottomup(mdd, --layer_bottomup, mgmr);
 			propagation.stop();
@@ -1798,6 +1895,8 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(MDD* mdd, Mult
 			for (int i = 0; i < mdd->layers[layer_bottomup].size(); ++i) {
 				val_bottomup += bottomup_layer_value(mdd, mdd->layers[layer_bottomup][i]);
 			}
+			score.stop();
+			record_frontiers(stats, mdd, layer_bottomup, false);
 		}
 	}
 
@@ -1809,16 +1908,14 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(MDD* mdd, Mult
 	sort(cutset.begin(), cutset.end(), CompareMDDNode());
 
 	sorting.stop();
-	// Compute expected frontier size
-	long int expected_size = 0;
-	for (int i = 0; i < cutset.size(); ++i) {
-		expected_size += cutset[i]->pareto_frontier->get_num_sols() 
-				* cutset[i]->pareto_frontier_bu->get_num_sols(); 
+	stats->cpu_cutset_size = cutset.size();
+	for (auto node : cutset) {
+		stats->work_join_products_total += static_cast<long long>(node->pareto_frontier->get_num_sols())
+				* node->pareto_frontier_bu->get_num_sols();
 	}
-	expected_size = 10000;
 
 	ParetoFrontier* paretoFrontier = new ParetoFrontier;
-	paretoFrontier->sols.reserve( expected_size * NOBJS );
+	paretoFrontier->sols.reserve( 10000 * NOBJS );
 	ScopedWallTimer join(&stats->timing.wall_join_s);
 	ScopedWallTimer convolution(&stats->timing.wall_cutset_convolution_s);
 
@@ -1831,6 +1928,7 @@ ParetoFrontier* BDDMultiObj::pareto_frontier_dynamic_layer_cutset(MDD* mdd, Mult
 	}
 	convolution.stop();
 	join.stop();
+	stats->record_survivors(paretoFrontier->get_num_sols());
     
     // deallocate manager
 	delete mgmr;

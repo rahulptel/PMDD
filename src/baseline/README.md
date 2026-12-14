@@ -155,6 +155,17 @@ PMDD's schema 2 CPU timing fields in `timing.cpu`, `timing.wall`, and
 `metrics`. See the [CPU breakdown](../../kb/cpu-runtime-breakdown.md).
 Convolution is part of the join. Serial DD has no partial merge.
 
+DD records peak process RSS in bytes under `memory.cpu.cpu_mem_peak_bytes`
+after enumeration. The `work` counters follow PMDD CPU conventions.
+Propagation candidates exclude cutset products, which are counted separately
+in `work_join_products_total`. Survivor totals and peaks include the final
+joined frontier. The `structure` section records widths, node counts, layer
+sizes, total arcs and the largest incoming arc count across layers. TSP
+uses the same original and reduced sizes because DD skips MDD reduction.
+
+The `net-coup` farm saves one JSONL file per completed case under
+`outputs/net-coup/RUN<ID>/`. Cases killed before reporting have no new record.
+
 Stdout retains three lines. The second line gives total CPU seconds for
 reading, compilation, and enumeration. On the third line, compilation now
 excludes reading and the last two columns give wall seconds for compilation

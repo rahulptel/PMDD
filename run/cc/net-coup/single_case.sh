@@ -6,7 +6,7 @@ i1=$2
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 FARM_NAME="$(basename "$SCRIPT_DIR")"
-DEFAULT_ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+DEFAULT_ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)"
 ROOT_DIR="${ROOT_DIR:-$DEFAULT_ROOT_DIR}"
 RUNS_DIR="$ROOT_DIR/outputs/$FARM_NAME"
 STATUS_DIR="$SCRIPT_DIR/STATUSES"

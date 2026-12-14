@@ -17,6 +17,25 @@
 //
 struct MultiObjectiveStats {
     EnumerationTiming timing;
+    long long cpu_mem_peak_bytes = 0;
+    long long work_candidates_total = 0;
+    long long work_candidates_peak = 0;
+    long long work_frontier_survivors_total = 0;
+    long long work_frontier_peak_points = 0;
+    long long work_join_products_total = 0;
+    int cpu_layers_td = 0;
+    int cpu_layers_bu = 0;
+    long long cpu_nodes_expanded = 0;
+    int cpu_cutset_size = 0;
+    std::vector<double> std_candidates_per_layer;
+    std::vector<double> std_frontier_survivors_per_layer;
+
+    void record_survivors(long long count) {
+        work_frontier_survivors_total += count;
+        work_frontier_peak_points = std::max(work_frontier_peak_points, count);
+    }
+
+
     // Time spent in pareto dominance filtering
     clock_t pareto_dominance_time;
     // Solutions filtered by pareto dominance
