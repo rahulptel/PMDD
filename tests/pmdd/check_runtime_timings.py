@@ -35,12 +35,17 @@ def main():
     checks = 0
     with tempfile.TemporaryDirectory(prefix="pmdd-timing-check-") as directory:
         work = Path(directory)
+        # Capacity one, two items. The middle cutset has two products, one
+        # dominated. --max-prod 1 puts them in separate batches.
+        tiny = work / "two-items.dat"
+        tiny.write_text("2 1 3\n1 2\n1 2\n1 2\n1 1 1\n")
         setpacking = work / "setpacking.dat"
         setpacking.write_text(
             "6 3 3\n1 4 2 6 3 5\n6 2 5 1 4 3\n3 6 1 4 5 2\n"
             "2 1 2\n3 2 3 4\n2 5 6\n"
         )
         cases = [
+            (tiny, 1),
             (ROOT / "data/3/knapsack/KP_p-3_n-10_ins-1.dat", 1),
             (setpacking, 2),
             (ROOT / "data/3/tsp/tsp-nobj3-ncities5-seed16302.dat", 3),
@@ -63,8 +68,10 @@ def main():
 
         for path, problem in cases:
             methods = [1, 3] if problem == 3 or args.gpu else [1, 2, 3]
+            if path == tiny:
+                methods = [3]
             for method in methods:
-                for dominance in ([0] if problem == 3 else [0, 1]):
+                for dominance in ([0] if problem == 3 or path == tiny else [0, 1]):
                     _, expected = run(reference, path, problem, method, dominance,
                                       "cpu", ["--cpu-threads", "1"])
                     configurations = ([[], ["--max-cand", "1", "--max-prod", "1"]]
@@ -72,6 +79,7 @@ def main():
                                       [["--cpu-threads", "1"], ["--cpu-threads", "4"]])
                     if args.gpu:
                         configurations += [extra + ["--profile"] for extra in configurations]
+                    expected_work = None
                     for extra in configurations:
                         backend = "gpu" if args.gpu else "cpu"
                         record, points = run(binary, path, problem, method, dominance,
@@ -79,6 +87,20 @@ def main():
                         assert points == expected, (problem, method, dominance, extra)
                         timing, metrics = record["timing"], record["metrics"]
                         assert record["schema_version"] == 2
+                        assert record["work_version"] == 2
+                        if expected_work is None:
+                            expected_work = record["work"]
+                        assert record["work"] == expected_work, (problem, method, dominance, extra)
+                        if path == tiny:
+                            # Two forward candidates, three backward. Each layer
+                            # retains two labels and the final join retains one.
+                            assert record["work"] == {
+                                "work_candidates_total": 5,
+                                "work_candidates_peak": 3,
+                                "work_frontier_survivors_total": 5,
+                                "work_frontier_peak_points": 2,
+                                "work_join_products_total": 2,
+                            }
                         for clock in ("cpu", "wall"):
                             values = timing[clock]
                             components = [values[f"{clock}_{phase}_s"]

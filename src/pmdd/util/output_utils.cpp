@@ -264,6 +264,7 @@ bool write_stats_jsonl(const string &out_path, const CliOptions &opts,
     out << "}";
     out << "},";
 
+    out << "\"work_version\":2,";
     out << "\"work\":{";
     out << "\"work_candidates_total\":" << work_candidates_total << ",";
     out << "\"work_candidates_peak\":" << work_candidates_peak << ",";

@@ -113,6 +113,26 @@ resources/bin/pmdd/multiobj_nobjs3 data/3/knapsack/KP_p-3_n-10_ins-1.dat 1 3 0 -
 resources/bin/pmdd/multiobj_nobjs3 data/3/knapsack/KP_p-3_n-10_ins-1.dat 1 3 0 --backend gpu --profile --stats-out profiled.jsonl
 ```
 
+## Work counters
+
+PMDD JSONL records with top-level `work_version: 2` use the same definitions
+on CPU and GPU. This version is independent of the timing schema.
+
+- `work_candidates_total` counts propagation candidates. Its peak is the
+  largest count in one layer.
+- `work_join_products_total` counts cutset products. Add it to propagation
+  candidates for total generated candidates.
+- `work_frontier_survivors_total` sums the surviving points across expanded
+  layers and, for coupled enumeration, the final joined frontier once.
+  `work_frontier_peak_points` is the largest of those counts. Intermediate
+  batch frontiers are excluded from both counters.
+
+Earlier coupled GPU records without this marker included join products in
+`work_candidates_total`. Subtract `work_join_products_total` to recover the
+propagation count. Historical survivor totals and peaks can depend on batch
+boundaries and generally cannot be converted from aggregate counts alone.
+CPU and top-down records already used the current definitions.
+
 ## Verification
 
 Host-only helper/accounting test (uses a fake CUDA runtime, not a GPU):

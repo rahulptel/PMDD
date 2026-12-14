@@ -451,9 +451,6 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
         }
 
         const int batch_product_count = h_bprod_off[batch_node_count];
-        if (stats != NULL) {
-            stats->work_candidates_total += batch_product_count;
-        }
 
         thrust::device_vector<int> d_btd_off(h_btd_off.begin(), h_btd_off.end());
         thrust::device_vector<int> d_bbu_off(h_bbu_off.begin(), h_bbu_off.end());
@@ -500,23 +497,24 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
         if (!self_prune_points(d_batch_points, batch_frontier_size, reason, timer)) {
             return NULL;
         }
-        if (stats != NULL) {
-            stats->work_frontier_survivors_total += batch_frontier_size;
-        }
         ScopedWallTimer merge_timer(stats != NULL ? &stats->timing.wall_join_merge_s : NULL);
         if (!merge_clean_points_into_frontier(d_frontier_pts, frontier_size, d_batch_points,
                                               batch_frontier_size, reason, timer)) {
             return NULL;
         }
         merge_timer.stop();
-        if (stats != NULL) {
-            stats->work_frontier_peak_points =
-                std::max(stats->work_frontier_peak_points, static_cast<long long>(frontier_size));
-        }
 
         batch_begin = batch_end;
     }
     join_timer.stop();
+
+    // Later batches can dominate earlier survivors. Count the final join once,
+    // keeping its products separate from propagation candidates as on CPU.
+    if (stats != NULL) {
+        stats->work_frontier_survivors_total += frontier_size;
+        stats->work_frontier_peak_points =
+            std::max(stats->work_frontier_peak_points, static_cast<long long>(frontier_size));
+    }
 
     ScopedWallTimer result_timer(stats != NULL ? &stats->timing.wall_result_transfer_s : NULL);
     // Copy final frontier to host
