@@ -113,6 +113,26 @@ resources/bin/pmdd/multiobj_nobjs3 data/3/knapsack/KP_p-3_n-10_ins-1.dat 1 3 0 -
 resources/bin/pmdd/multiobj_nobjs3 data/3/knapsack/KP_p-3_n-10_ins-1.dat 1 3 0 --backend gpu --profile --stats-out profiled.jsonl
 ```
 
+## GPU memory
+
+Both profiling modes report sampled byte counts in `memory.gpu`.
+`gpu_mem_peak_used_bytes` is the largest increase over device usage measured
+after CUDA setup and before packing the diagram, floored at zero.
+`gpu_mem_peak_reserved_bytes` is the highest observed total usage on the
+visible device, including the baseline. It can include other processes.
+The fields describe the same samples and should not be added together.
+
+Coupled BDD and MDD runs share the baseline through both propagation directions
+and the cutset join. Samples cover the uploaded diagram and initial frontiers,
+layer candidates and compacted outputs, cutset preparation, materialized
+products, compaction scratch space, and the growing merged frontier.
+These are `cudaMemGetInfo` snapshots. Short-lived allocations between samples
+can be missed, and a small instance may show zero incremental usage.
+
+Earlier coupled MDD runs left both fields at zero. Earlier coupled BDD runs
+started measuring after packing and did not sample inside the join. Use fresh
+runs for comparisons that depend on these peaks.
+
 ## Work counters
 
 PMDD JSONL records with top-level `work_version: 2` use the same definitions

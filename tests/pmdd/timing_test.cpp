@@ -4,10 +4,20 @@
 #include <vector>
 #include "../../src/pmdd/util/timing.hpp"
 #include "../../src/pmdd/enum/gpu/cuda_timing.cuh"
+#include "../../src/pmdd/enum/gpu/cuda_memory.cuh"
 
 static int creates = 0, destroys = 0;
 static bool fail_wait = false;
 static std::vector<std::string> calls;
+static size_t used_bytes = 0;
+static bool fail_memory = false;
+
+cudaError_t cudaMemGetInfo(size_t *free_bytes, size_t *total_bytes) {
+    if (fail_memory) return 1;
+    *total_bytes = 1024;
+    *free_bytes = *total_bytes - used_bytes;
+    return cudaSuccess;
+}
 
 cudaError_t cudaEventCreate(cudaEvent_t *event) { *event = new int(++creates); return 0; }
 cudaError_t cudaEventDestroy(cudaEvent_t event) { delete event; ++destroys; return 0; }
@@ -21,7 +31,33 @@ cudaError_t cudaDeviceSynchronize() { calls.push_back("device_wait"); return 0; 
 cudaError_t cudaGetLastError() { return 0; }
 const char *cudaGetErrorString(cudaError_t) { return "injected error"; }
 
+static void check_memory_peak() {
+    EnumerationStats stats;
+    CoupledMemoryPeak memory(&stats);
+    std::string reason;
+    used_bytes = 100;
+    assert(memory.begin(&reason));
+    used_bytes = 80;
+    assert(memory.sample(&reason));
+    assert(stats.gpu_mem_peak_used_bytes == 0 && stats.gpu_mem_peak_reserved_bytes == 100);
+    used_bytes = 300;
+    assert(sample_gpu_memory_peak(&reason, memory.baseline, memory.used, memory.reserved));
+    assert(stats.gpu_mem_peak_used_bytes == 200);
+    used_bytes = 700;
+    assert(memory.sample(&reason));
+    used_bytes = 150;
+    assert(memory.sample(&reason));
+    assert(stats.gpu_mem_peak_used_bytes == 600 && stats.gpu_mem_peak_reserved_bytes == 700);
+    fail_memory = true;
+    assert(!memory.sample(&reason) && reason.find("cudaMemGetInfo") != std::string::npos);
+    assert(!memory.begin(&reason));
+    CoupledMemoryPeak disabled(nullptr);
+    assert(disabled.begin(&reason) && disabled.sample(&reason));
+    fail_memory = false;
+}
+
 int main() {
+    check_memory_peak();
     EnumerationTiming timing;
     timing.wall_enumeration_s = 20;
     timing.wall_propagation_td_s = 2;

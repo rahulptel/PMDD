@@ -117,6 +117,9 @@ def main():
                             assert metrics["wall_join_s"] == 0
                             assert metrics["wall_direction_score_s"] == 0
                         if args.gpu:
+                            gpu = record["memory"]["gpu"]
+                            assert gpu["gpu_mem_peak_reserved_bytes"] > 0
+                            assert 0 <= gpu["gpu_mem_peak_used_bytes"] <= gpu["gpu_mem_peak_reserved_bytes"]
                             assert all(value is None for value in timing["kernel"].values())
                             assert abs(metrics["wall_host_pack_s"] +
                                        metrics["wall_initial_upload_s"] -

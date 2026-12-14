@@ -388,14 +388,6 @@ bool expand_layer_frontiers(
             if (!timer.end(true))
                 return false;
 
-            if (gpu_mem_baseline_used_bytes != NULL && gpu_mem_peak_used_bytes != NULL &&
-                gpu_mem_peak_reserved_bytes != NULL) {
-                if (!sample_gpu_memory_peak(reason, *gpu_mem_baseline_used_bytes,
-                                            gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes)) {
-                    return false;
-                }
-            }
-
             thrust::device_vector<int> d_batch_sizes(batch_nodes, 0);
             thrust::device_vector<int> d_batch_blocks(batch_nodes, 0);
             if (!timer.begin(&DeviceTiming::generation_s)) return false;
@@ -470,6 +462,15 @@ bool expand_layer_frontiers(
                 if (!timer.end()) return false;
             }
 
+            // Candidates, filter scratch, compacted points and the growing layer coexist here.
+            if (gpu_mem_baseline_used_bytes != NULL && gpu_mem_peak_used_bytes != NULL &&
+                gpu_mem_peak_reserved_bytes != NULL) {
+                if (!sample_gpu_memory_peak(reason, *gpu_mem_baseline_used_bytes,
+                                            gpu_mem_peak_used_bytes, gpu_mem_peak_reserved_bytes)) {
+                    return false;
+                }
+            }
+
             if (!timer.begin(&DeviceTiming::copy_s)) return false;
             thrust::copy(d_batch_next_sizes.begin(), d_batch_next_sizes.end(),
                          d_next_sizes.begin() + dst_begin);
@@ -505,16 +506,6 @@ bool expand_layer_frontiers(
         thrust::raw_pointer_cast(d_cand_points.data()));
     if (!timer.end(true))
         return false;
-    // Primary peak checkpoint: candidate points are fully materialized and not yet compacted by
-    // dominance.
-    if (gpu_mem_baseline_used_bytes != NULL && gpu_mem_peak_used_bytes != NULL &&
-        gpu_mem_peak_reserved_bytes != NULL) {
-        if (!sample_gpu_memory_peak(reason, *gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes,
-                                    gpu_mem_peak_reserved_bytes)) {
-            return false;
-        }
-    }
-
     thrust::device_vector<int> d_alive(total_candidates, 0);
 
     if (!timer.begin(&DeviceTiming::scan_reduce_s)) return false;
@@ -566,6 +557,15 @@ bool expand_layer_frontiers(
     d_next_offsets[next_nodes] = total_next;
 
     d_next_points.resize(total_next * NOBJS);
+    // Sample before releasing the candidates and compaction buffers.
+    if (gpu_mem_baseline_used_bytes != NULL && gpu_mem_peak_used_bytes != NULL &&
+        gpu_mem_peak_reserved_bytes != NULL) {
+        if (!sample_gpu_memory_peak(reason, *gpu_mem_baseline_used_bytes, gpu_mem_peak_used_bytes,
+                                    gpu_mem_peak_reserved_bytes)) {
+            return false;
+        }
+    }
+
     if (total_next > 0) {
         if (!timer.begin(&DeviceTiming::compaction_s)) return false;
         compact_alive_points_kernel<<<ceil_div(total_candidates, kThreadsPerBlock),

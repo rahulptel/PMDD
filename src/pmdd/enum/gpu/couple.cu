@@ -231,9 +231,10 @@ __global__ void mark_frontier_dominated_by_batch_kernel(const ObjType *frontier,
 
 bool compact_points_by_alive(thrust::device_vector<ObjType> &points, int &num_points,
                              const thrust::device_vector<int> &alive, int live_points,
-                             const char *kernel_name, std::string *reason, CudaTimingContext &timer) {
+                             const char *kernel_name, std::string *reason, CudaTimingContext &timer,
+                             const CoupledMemoryPeak &memory) {
     if (live_points == num_points) {
-        return true;
+        return memory.sample(reason);
     }
 
     thrust::device_vector<int> prefix(num_points, 0);
@@ -242,6 +243,8 @@ bool compact_points_by_alive(thrust::device_vector<ObjType> &points, int &num_po
     if (!timer.end()) return false;
 
     thrust::device_vector<ObjType> compacted(live_points * NOBJS);
+    // Sample before swapping out the source, while flags and prefix are live.
+    if (!memory.sample(reason)) return false;
     if (live_points > 0) {
         if (!timer.begin(&DeviceTiming::compaction_s)) return false;
         compact_alive_points_kernel<<<ceil_div(num_points, kThreadsPerBlock), kThreadsPerBlock>>>(
@@ -258,7 +261,8 @@ bool compact_points_by_alive(thrust::device_vector<ObjType> &points, int &num_po
 }
 
 bool self_prune_points(thrust::device_vector<ObjType> &points, int &num_points,
-                       std::string *reason, CudaTimingContext &timer) {
+                       std::string *reason, CudaTimingContext &timer,
+                       const CoupledMemoryPeak &memory) {
     if (num_points <= 1) {
         return true;
     }
@@ -275,12 +279,13 @@ bool self_prune_points(thrust::device_vector<ObjType> &points, int &num_points,
     const int live_points = thrust::reduce(alive.begin(), alive.end(), 0);
     if (!timer.end()) return false;
     return compact_points_by_alive(points, num_points, alive, live_points,
-                                   "local_self_prune_compact", reason, timer);
+                                   "local_self_prune_compact", reason, timer, memory);
 }
 
 bool merge_clean_points_into_frontier(thrust::device_vector<ObjType> &frontier, int &frontier_size,
                                       thrust::device_vector<ObjType> &incoming, int &incoming_size,
-                                      std::string *reason, CudaTimingContext &timer) {
+                                      std::string *reason, CudaTimingContext &timer,
+                                      const CoupledMemoryPeak &memory) {
     if (incoming_size <= 0) {
         return true;
     }
@@ -306,7 +311,7 @@ bool merge_clean_points_into_frontier(thrust::device_vector<ObjType> &frontier, 
     const int kept_new = thrust::reduce(alive_new.begin(), alive_new.end(), 0);
     if (!timer.end()) return false;
     if (!compact_points_by_alive(incoming, incoming_size, alive_new, kept_new, "merge_compact_new",
-                                 reason, timer)) {
+                                 reason, timer, memory)) {
         return false;
     }
     if (incoming_size <= 0) {
@@ -328,12 +333,13 @@ bool merge_clean_points_into_frontier(thrust::device_vector<ObjType> &frontier, 
     kept_frontier = thrust::reduce(alive_old.begin(), alive_old.end(), 0);
     if (!timer.end()) return false;
     if (!compact_points_by_alive(frontier, frontier_size, alive_old, kept_frontier,
-                                 "merge_compact_old", reason, timer)) {
+                                 "merge_compact_old", reason, timer, memory)) {
         return false;
     }
 
     const int new_total = frontier_size + incoming_size;
     frontier.resize(new_total * NOBJS);
+    if (!memory.sample(reason)) return false;
     if (!timer.begin(&DeviceTiming::copy_s)) return false;
     thrust::copy_n(incoming.begin(), incoming_size * NOBJS,
                    frontier.begin() + frontier_size * NOBJS);
@@ -357,7 +363,7 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
                                     const thrust::device_vector<int> &d_bu_offsets,
                                     const thrust::device_vector<ObjType> &d_bu_points,
                                     EnumerationStats *stats, std::string *reason,
-                                    long long gpu_max_prod) {
+                                    long long gpu_max_prod, const CoupledMemoryPeak &memory) {
 
     CudaTimingContext timer(stats != NULL && stats->profile ? &stats->timing.coupling_device : NULL, reason);
     ScopedWallTimer join_timer(stats != NULL ? &stats->timing.wall_join_s : NULL);
@@ -409,6 +415,7 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
     std::vector<int> nz_nodes(h_nz_nodes.begin(), h_nz_nodes.end());
 
     prepare_timer.stop();
+    if (!memory.sample(reason)) return NULL;
 
     // Running frontier stored on device
     thrust::device_vector<ObjType> d_frontier_pts;
@@ -460,6 +467,7 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
 
         batch_timer.stop();
         thrust::device_vector<ObjType> d_batch_points(batch_product_count * NOBJS, 0);
+        if (!memory.sample(reason)) return NULL;
         if (!timer.begin(&DeviceTiming::generation_s)) return NULL;
         materialize_cutset_products_kernel<<<batch_node_count, kThreadsPerBlock>>>(
             thrust::raw_pointer_cast(d_td_points.data()),
@@ -489,17 +497,17 @@ ParetoFrontier *couple_cutsets_cuda(int cutset_nodes,
             const int kept_batch = thrust::reduce(alive_batch.begin(), alive_batch.end(), 0);
             if (!timer.end()) return NULL;
             if (!compact_points_by_alive(d_batch_points, batch_frontier_size, alive_batch,
-                                         kept_batch, "batch_filter_global_compact", reason, timer)) {
+                                         kept_batch, "batch_filter_global_compact", reason, timer, memory)) {
                 return NULL;
             }
         }
 
-        if (!self_prune_points(d_batch_points, batch_frontier_size, reason, timer)) {
+        if (!self_prune_points(d_batch_points, batch_frontier_size, reason, timer, memory)) {
             return NULL;
         }
         ScopedWallTimer merge_timer(stats != NULL ? &stats->timing.wall_join_merge_s : NULL);
         if (!merge_clean_points_into_frontier(d_frontier_pts, frontier_size, d_batch_points,
-                                              batch_frontier_size, reason, timer)) {
+                                              batch_frontier_size, reason, timer, memory)) {
             return NULL;
         }
         merge_timer.stop();

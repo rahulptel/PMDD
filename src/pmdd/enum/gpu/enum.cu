@@ -346,6 +346,9 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
 
     const int num_layers = mdd->num_layers;
 
+    CoupledMemoryPeak memory(stats);
+    if (!memory.begin(reason)) return NULL;
+
     // 1. Pack all MDD layers into flat GPU arrays
     const auto pack_begin = std::chrono::steady_clock::now();
     std::vector<PackedMDDLayer> packed;
@@ -382,6 +385,7 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
     thrust::device_vector<ObjType> d_bu_points(NOBJS, 0);
 
     init_timer.stop();
+    if (!memory.sample(reason)) return NULL;
 
     // 3. Frontiers stay on the device. The host compares scores and updates
     // only the score of the direction that advanced.
@@ -404,8 +408,8 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
             ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_td_s : NULL);
             if (!topdown_expand_mdd_layer(packed[layer_td], d_td_offsets, d_td_points, next_sizes,
                                           next_offsets, next_points, reason, gpu_batch_size,
-                                          &layer_candidates, &layer_survivors, NULL, NULL, NULL,
-                                          NULL, NULL, &timer)) {
+                                          &layer_candidates, &layer_survivors, NULL, NULL,
+                                          &memory.baseline, memory.used, memory.reserved, &timer)) {
                 return NULL;
             }
             propagation_timer.stop();
@@ -440,8 +444,8 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
             ScopedWallTimer propagation_timer(stats != NULL ? &stats->timing.wall_propagation_bu_s : NULL);
             if (!bottomup_expand_mdd_layer(packed[layer_bu], d_bu_offsets, d_bu_points, next_sizes,
                                            next_offsets, next_points, reason, gpu_batch_size,
-                                           &layer_candidates, &layer_survivors, NULL, NULL, NULL,
-                                           NULL, NULL, &timer)) {
+                                           &layer_candidates, &layer_survivors, NULL, NULL,
+                                           &memory.baseline, memory.used, memory.reserved, &timer)) {
                 return NULL;
             }
             propagation_timer.stop();
@@ -472,7 +476,7 @@ ParetoFrontier *enumerate_mdd_coupled(MDD *mdd, EnumerationStats *stats, std::st
 
     // 4. Cutset coupling
     return couple_cutsets_cuda(packed[layer_td].num_nodes, d_td_offsets, d_td_points, d_bu_offsets,
-                               d_bu_points, stats, reason, gpu_max_prod);
+                               d_bu_points, stats, reason, gpu_max_prod, memory);
 }
 
 // BDD layer packing
@@ -692,6 +696,9 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
     }
     const int num_layers = bdd->num_layers;
 
+    CoupledMemoryPeak memory(stats);
+    if (!memory.begin(reason)) return NULL;
+
     // 1. Pack BDD layers
     std::vector<PackedBDDLayer> packed;
     pack_bdd_layers(bdd, packed, true, true, problem_type, state_dominance, maximization, stats);
@@ -722,6 +729,7 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
     thrust::device_vector<ObjType> d_bu_points(NOBJS, 0);
 
     init_timer.stop();
+    if (!memory.sample(reason)) return NULL;
 
     // 3. Frontiers stay on the device. The host compares scores and updates
     // only the score of the direction that advanced.
@@ -730,14 +738,6 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
     int topdown_score = 0;
     int bottomup_score = 0;
 
-
-    long long gpu_mem_baseline_used_bytes = 0;
-    long long gpu_mem_peak_used_bytes = 0;
-    long long gpu_mem_peak_reserved_bytes = 0;
-    if (stats != NULL) {
-        capture_gpu_memory_used(reason, &gpu_mem_baseline_used_bytes);
-        gpu_mem_peak_reserved_bytes = gpu_mem_baseline_used_bytes;
-    }
 
     while (layer_td != layer_bu) {
         if (topdown_score <= bottomup_score) {
@@ -753,9 +753,7 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
             if (!topdown_expand_bdd_layer(packed[layer_td], d_td_offsets, d_td_points, next_sizes,
                                           next_offsets, next_points, reason, gpu_batch_size,
                                           &layer_candidates, &layer_survivors, NULL, NULL,
-                                          stats != NULL ? &gpu_mem_baseline_used_bytes : NULL,
-                                          stats != NULL ? &gpu_mem_peak_used_bytes : NULL,
-                                          stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL, &timer)) {
+                                          &memory.baseline, memory.used, memory.reserved, &timer)) {
                 return NULL;
             }
             propagation_timer.stop();
@@ -791,9 +789,7 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
             if (!bottomup_expand_bdd_layer(packed[layer_bu], d_bu_offsets, d_bu_points, next_sizes,
                                            next_offsets, next_points, reason, gpu_batch_size,
                                            &layer_candidates, &layer_survivors, NULL, NULL,
-                                           stats != NULL ? &gpu_mem_baseline_used_bytes : NULL,
-                                           stats != NULL ? &gpu_mem_peak_used_bytes : NULL,
-                                           stats != NULL ? &gpu_mem_peak_reserved_bytes : NULL, &timer)) {
+                                           &memory.baseline, memory.used, memory.reserved, &timer)) {
                 return NULL;
             }
             propagation_timer.stop();
@@ -823,16 +819,6 @@ ParetoFrontier *coupled_bdd_cuda_enumerate(BDD *bdd, bool maximization, const in
         stats->layer_coupling = layer_td;
 
     // 4. Cutset coupling
-    ParetoFrontier *res =
-        couple_cutsets_cuda(packed[layer_td].num_nodes, d_td_offsets, d_td_points, d_bu_offsets,
-                            d_bu_points, stats, reason, gpu_max_prod);
-
-    if (stats != NULL && res != NULL) {
-        if (sample_gpu_memory_peak(reason, gpu_mem_baseline_used_bytes, &gpu_mem_peak_used_bytes,
-                                   &gpu_mem_peak_reserved_bytes)) {
-            stats->gpu_mem_peak_used_bytes = gpu_mem_peak_used_bytes;
-            stats->gpu_mem_peak_reserved_bytes = gpu_mem_peak_reserved_bytes;
-        }
-    }
-    return res;
+    return couple_cutsets_cuda(packed[layer_td].num_nodes, d_td_offsets, d_td_points, d_bu_offsets,
+                               d_bu_points, stats, reason, gpu_max_prod, memory);
 }

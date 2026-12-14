@@ -12,7 +12,7 @@
 #include <thrust/device_vector.h>
 
 #include "../../util/util.hpp"
-#include "cuda_error.cuh"
+#include "cuda_memory.cuh"
 
 struct EnumerationStats;
 struct MDD;
@@ -70,47 +70,6 @@ struct PackedBDDLayer {
     thrust::device_vector<int> single_parent_id;
     thrust::device_vector<int> single_parent_arc;
 };
-
-// ----------------------------------------------------------
-// Common utility functions for CUDA
-// ----------------------------------------------------------
-
-inline bool capture_gpu_memory_used(std::string *reason, long long *used_bytes_out) {
-    if (used_bytes_out == NULL) {
-        return set_reason(reason, "capture_gpu_memory_used: output pointer is NULL");
-    }
-    size_t free_bytes = 0;
-    size_t total_bytes = 0;
-    if (!cuda_ok(cudaMemGetInfo(&free_bytes, &total_bytes), "cudaMemGetInfo", reason)) {
-        return false;
-    }
-    *used_bytes_out = static_cast<long long>(total_bytes) - static_cast<long long>(free_bytes);
-    return true;
-}
-
-inline bool sample_gpu_memory_peak(std::string *reason, const long long baseline_used_bytes,
-                                   long long *peak_used_bytes, long long *peak_reserved_bytes) {
-    size_t free_bytes = 0;
-    size_t total_bytes = 0;
-    if (!cuda_ok(cudaMemGetInfo(&free_bytes, &total_bytes), "cudaMemGetInfo", reason)) {
-        return false;
-    }
-
-    const long long used_bytes =
-        static_cast<long long>(total_bytes) - static_cast<long long>(free_bytes);
-    if (peak_reserved_bytes != NULL && used_bytes > *peak_reserved_bytes) {
-        *peak_reserved_bytes = used_bytes;
-    }
-
-    long long delta_used_bytes = used_bytes - baseline_used_bytes;
-    if (delta_used_bytes < 0) {
-        delta_used_bytes = 0;
-    }
-    if (peak_used_bytes != NULL && delta_used_bytes > *peak_used_bytes) {
-        *peak_used_bytes = delta_used_bytes;
-    }
-    return true;
-}
 
 #include "cuda_timing.cuh"
 
@@ -191,6 +150,6 @@ ParetoFrontier *couple_cutsets_cuda(int num_nodes, const thrust::device_vector<i
                                     const thrust::device_vector<int> &d_bu_offsets,
                                     const thrust::device_vector<ObjType> &d_bu_points,
                                     EnumerationStats *stats, std::string *reason,
-                                    long long gpu_max_prod);
+                                    long long gpu_max_prod, const CoupledMemoryPeak &memory);
 
 #endif
