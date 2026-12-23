@@ -22,9 +22,15 @@ For example, a 3-objective build produces `multiobj_nobjs3`. Use a binary whose
 
 ```text
 .
-|-- data/                         # Benchmark/test instances grouped by objective count
+|-- data/                         # Benchmark/test instances grouped by objective count (3..7)
+|   `-- dd2dpa.py                 # Converts .dat instances to DPA-compatible .lp files
+|-- run/                          # Benchmark table generator and local/cluster runners
+|   |-- gen_table.py              # Generates experiment tables under run/local and run/cc
+|   |-- local/                    # Local benchmark tables and filtered runner (run_local.sh)
+|   `-- cc/                       # Compute Canada Slurm farm configs, scripts, and tables
+|-- scripts/                      # Post-processing scripts (CSV/LaTeX runtime summaries)
 |-- src/
-|   |-- pmdd/                      # Active parallel decision-diagram implementation
+|   |-- pmdd/                     # Active parallel decision-diagram implementation
 |   |   |-- makefile              # PMDD build file
 |   |   |-- compile_all           # Helper script for NUM_OBJS=3..7 builds
 |   |   |-- main.cpp              # CLI entry point and problem dispatch
@@ -34,14 +40,15 @@ For example, a 3-objective build produces `multiobj_nobjs3`. Use a binary whose
 |   |   |-- enum/                 # Pareto frontier enumeration
 |   |   |   |-- cpu/              # CPU top-down, bottom-up, and coupled algorithms
 |   |   |   `-- gpu/              # CUDA kernels/wrappers and CPU-only stubs
-|   |   `-- util/                 # CLI parsing, output, stats, OpenMP helpers
+|   |   `-- util/                 # CLI parsing, output, stats, timing, OpenMP helpers
 |   `-- baseline/
+|       |-- README.md             # Baseline-specific build, run, and timing details
 |       |-- dd/                   # Decision-diagram/network-model baseline
 |       `-- dpa/                  # Defining-point algorithm baseline
-|-- resources/bin/pmdd/            # PMDD binaries produced by make/compile_all
-|-- resources/bin/baseline/dd/    # DD baseline binaries produced by make/compile_all.sh
-|-- resources/bin/baseline/dpa/   # DPA baseline binary produced by make
-`-- results/                      # Generated/checked-in result plots
+|-- resources/bin/pmdd/           # Generated PMDD binaries (gitignored)
+|-- resources/bin/baseline/dd/    # Generated DD baseline binaries (gitignored)
+|-- resources/bin/baseline/dpa/   # Generated DPA baseline binary (gitignored)
+`-- outputs/                      # Local/cluster run outputs (gitignored)
 ```
 
 The currently wired PMDD problem types are:
@@ -136,22 +143,32 @@ cpu [num_threads]
 gpu
 ```
 
+Omitting the backend defaults to `cpu`. Optional arguments can be provided in
+any order.
+
 CPU options:
 
 ```bash
 --cpu-threads <N>
 ```
 
+When built with `ENABLE_OPENMP=1`, CPU thread count defaults to
+`OMP_NUM_THREADS` if valid, otherwise `1`. When built with `ENABLE_OPENMP=0`,
+CPU runs serially (1 thread) and `--cpu-threads` / `cpu <N>` are rejected.
+
 GPU options:
 
 ```bash
 --max-cand <N>
 --max-prod <N>
+--profile
 ```
 
 `--max-cand` defaults to `20M`; `--max-prod` defaults to `625K`. Both accept
-plain positive integers or `K`, `M`, `B` decimal suffixes. The token `cuda` is
-intentionally rejected; use `gpu`.
+plain positive integers or `K`, `M`, `B` decimal suffixes. `--profile` enables
+detailed CUDA event timings (recorded under `timing.device_operations` in JSONL
+stats; GPU only, off by default). The token `cuda` is intentionally rejected;
+use `gpu`.
 
 Output options:
 
@@ -217,16 +234,19 @@ resources/bin/pmdd/multiobj_nobjs3 data/3/tsp/tsp-nobj3-ncities5-seed495.dat 3 1
 Successful PMDD runs always print three lines:
 
 1. Number of Pareto solutions.
-2. CPU total time, equal to compile time plus enumeration time.
-3. Tab-separated run statistics. BDD problem types include BDD structure fields;
-   TSP prints compile/enumeration timing fields.
+2. CPU total time, equal to read time plus compile time plus enumeration time.
+3. Tab-separated run statistics: 13 fields for BDD problem types (method,
+   dominance, original/reduced width and node counts, CPU compile/enumeration
+   time, layer coupling, dominance filtered count, CPU dominance time, and wall
+   compile/enumeration time) and 4 fields for TSP (CPU compile/enumeration time
+   and wall compile/enumeration time).
 
 ## PMDD Code Map
 
 - `src/pmdd/main.cpp`: CLI dispatch, instance loading, BDD/MDD construction,
   method/backend selection, output calls.
-- `src/pmdd/util/`: CLI parsing, gzip frontier output, JSONL stats, OpenMP
-  compatibility, CPU affinity, common helpers.
+- `src/pmdd/util/`: CLI parsing, gzip frontier output, JSONL stats (schema v2),
+  timing helpers, OpenMP compatibility, CPU affinity, common helpers.
 - `src/pmdd/bdd/`: BDD node/arc structure, reduction logic, knapsack and
   independent-set BDD constructors.
 - `src/pmdd/mdd/`: MDD node/arc structure and exact TSP MDD constructor.
@@ -244,21 +264,50 @@ Successful PMDD runs always print three lines:
 The benchmark baselines are under `src/baseline`.
 
 - `dd/`: the older decision-diagram/network-model baseline. It builds an
-  executable named `multiobj` with `NUM_OBJS` compiled in. This code depends on
-  CPLEX, Concert, CP Optimizer, and Boost. Its makefile and `compile_all.sh`
-  write binaries to `resources/bin/baseline/dd`.
+  executable named `multiobj` (with `NUM_OBJS` defaulting to `4` in the
+  makefile). This code depends on CPLEX, Concert, CP Optimizer, and Boost. Its
+  makefile writes `multiobj` and `compile_all.sh` writes `multiobj3`..`multiobj7`
+  to `resources/bin/baseline/dd`.
 - `dpa/`: the defining-point algorithm baseline. It builds an executable named
   `main`, writes it to `resources/bin/baseline/dpa`, and reads CPLEX `.lp`
-  instances. This code depends on CPLEX and Concert.
+  instances (which can be generated from `.dat` instances via `data/dd2dpa.py`).
+  This code depends on CPLEX and Concert.
 
 Baseline build examples:
 
 ```bash
 make -C src/baseline/dd NUM_OBJS=3
+src/baseline/dd/compile_all.sh
 make -C src/baseline/dpa
 ```
 
-See the baseline source directories for baseline-specific CLI details.
+See `src/baseline/README.md` for baseline-specific CLI, timing, and format
+details.
+
+## Benchmark Runners & Analysis
+
+Experiment tables and runners live under `run/`, and result aggregation scripts
+live under `scripts/`:
+
+- Generate benchmark tables for local (`run/local/*.dat`) and Compute Canada
+  (`run/cc/<farm>/table.dat`) farms:
+
+  ```bash
+  python3 run/gen_table.py
+  ```
+
+- Run filtered local benchmark cases (outputs saved under
+  `outputs/local/<farm>/RUN<N>/` with a 1-hour timeout per case):
+
+  ```bash
+  ./run/local/run_local.sh pmddc-coup-4 -p knapsack -k 3 -n 70
+  ```
+
+- Aggregate farm outputs into CSV and LaTeX runtime tables:
+
+  ```bash
+  python3 scripts/summarize_pareto_enumeration.py --help
+  ```
 
 ## Input Format Cheat Sheet
 
